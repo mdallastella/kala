@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { Tag } from '../api/types';
 import { ago, clock, dateOf, dueLabel, duration, fullDateTime, isoDate, isOverdue, monthGrid, parseClock, setZone, startOfDay, timeLabel, todayDate } from './format';
 import { buildTree, chipTags, projectFromQuery, tagColor, tagQuery, withNamespaceValues } from './tags';
-import { completeToken, currentToken, suggestions } from './quickadd';
+import { completeToken, currentToken, spentExpr, suggestions } from './quickadd';
 import { hourRange, segments } from './timeline';
 
 const tag = (name: string, open = 1, color: string | null = null): Tag => ({ id: 0, name, color, pinned: false, position: 0, open, total: open });
@@ -189,5 +189,12 @@ describe('quickadd', () => {
     expect(suggestions(currentToken('x @k'), tags, nss)).toEqual(['kala']);
     expect(suggestions(currentToken('x !'), tags, nss)).toEqual(['high', 'low']);
     expect(completeToken('x !hi', 'high')).toBe('x !high ');
+  });
+
+  it('strips an optional spent: prefix from a log-time input', () => {
+    expect(spentExpr(' 1h 9:00 ')).toBe('1h 9:00');
+    expect(spentExpr('spent:45m')).toBe('45m');
+    expect(spentExpr('SPENT: 2h')).toBe('2h');
+    expect(spentExpr('')).toBe('');
   });
 });

@@ -12,23 +12,24 @@ import { TagChip } from './TagChip';
 /**
  * Parses a quick-add line on the server as it is typed. Results for older text are ignored, so
  * preview and error always describe the current text (or are empty while it is being parsed).
+ * edit parses it as an edit of an existing task, where the title is optional.
  */
-export function useQuickParse(text: string | null): { preview: QuickParse | null; error: string } {
+export function useQuickParse(text: string | null, edit = false): { preview: QuickParse | null; error: string } {
   const [parsed, setParsed] = useState<{ text: string; preview?: QuickParse; error?: string }>({ text: '' });
   useEffect(() => {
     if (!text?.trim()) return;
     const t = setTimeout(() => {
-      parseQuick(text)
+      parseQuick(text, edit)
         .then((p) => setParsed({ text, preview: p }))
         .catch((e) => setParsed({ text, error: errorMessage(e) }));
     }, 150);
     return () => clearTimeout(t);
-  }, [text]);
+  }, [text, edit]);
   if (!text?.trim() || parsed.text !== text) return { preview: null, error: '' };
   return { preview: parsed.preview ?? null, error: parsed.error ?? '' };
 }
 
-function spentLabel(s: NonNullable<QuickParse['spent']>): string {
+export function spentLabel(s: NonNullable<QuickParse['spent']>): string {
   const secs = (new Date(s.stopped_at).getTime() - new Date(s.started_at).getTime()) / 1000;
   return `${duration(secs)} · ${timeLabel(s.started_at)}–${timeLabel(s.stopped_at)}`;
 }

@@ -8,7 +8,8 @@
 // a bare HH:MM, or a relative +30m / +2h. "spent:" logs time already spent
 // (45m, 2h, 1h30m), ending now or, when followed by HH:MM, starting at that
 // time today. "due:", "remind:" and "spent:" may appear once each. Every other
-// word is the title.
+// word is the title, which Parse requires and ParseEdit doesn't (an edit line
+// with only tokens keeps the task's title).
 package quickadd
 
 import (
@@ -52,6 +53,16 @@ const maxSpent = 24 * time.Hour
 // are the priority values in order, which !1, !2… pick; empty means
 // DefaultPriorities.
 func Parse(line string, now time.Time, cal dates.Calendar, priorities []string) (Result, error) {
+	return parse(line, now, cal, priorities, true)
+}
+
+// ParseEdit parses like Parse but allows an empty title, for a line that edits
+// an existing task.
+func ParseEdit(line string, now time.Time, cal dates.Calendar, priorities []string) (Result, error) {
+	return parse(line, now, cal, priorities, false)
+}
+
+func parse(line string, now time.Time, cal dates.Calendar, priorities []string, needTitle bool) (Result, error) {
 	var (
 		res   = Result{Tags: []string{}}
 		title []string
@@ -139,7 +150,7 @@ func Parse(line string, now time.Time, cal dates.Calendar, priorities []string) 
 		}
 	}
 	res.Title = strings.Join(title, " ")
-	if res.Title == "" {
+	if needTitle && res.Title == "" {
 		return Result{}, fmt.Errorf("a task needs a title")
 	}
 	return res, nil

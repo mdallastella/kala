@@ -301,11 +301,18 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) error {
 func (s *Server) parseQuick(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
 		Quick string `json:"quick"`
+		// Edit parses the line as an edit of an existing task, where a
+		// title is optional.
+		Edit bool `json:"edit"`
 	}
 	if err := decode(w, r, &in, 0); err != nil {
 		return err
 	}
-	res, err := s.svc.ParseQuick(r.Context(), uid(r), in.Quick)
+	parse := s.svc.ParseQuick
+	if in.Edit {
+		parse = s.svc.ParseQuickEdit
+	}
+	res, err := parse(r.Context(), uid(r), in.Quick)
 	if err != nil {
 		return err
 	}

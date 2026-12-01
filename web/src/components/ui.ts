@@ -20,6 +20,8 @@ export interface Ui {
   help: () => void;
   pickTags: (tasks: Task[], mode?: 'tags' | 'project') => void;
   pickDate: (tasks: Task[], kind: 'due' | 'remind') => void;
+  /** Logs time already spent on a task. */
+  logTime: (task: Task) => void;
   /** Asks before a destructive action; resolves true when confirmed. */
   confirm: (opts: ConfirmOptions) => Promise<boolean>;
   /** The filter currently shown, used as quick-add context. */

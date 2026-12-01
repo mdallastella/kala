@@ -30,3 +30,8 @@ export function suggestions(token: { prefix: TokenPrefix; partial: string } | nu
 export function completeToken(text: string, value: string): string {
   return text.replace(/([#@!])(\S*)$/, `$1${value} `);
 }
+
+/** The `<duration> [HH:MM]` of a log-time input, which may start with `spent:`. */
+export function spentExpr(input: string): string {
+  return input.trim().replace(/^spent:\s*/i, '').trim();
+}

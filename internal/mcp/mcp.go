@@ -42,9 +42,10 @@ Quick-add syntax (create_task.quick, update_task.quick, start_timer_new_task.qui
   #tag, @project, !priority (or !1, !2… in the priority namespace's order),
   due:<date>, remind:<date> [HH:MM] | remind:HH:MM | remind:+30m | remind:+2h
   spent:<45m|2h|1h30m> [HH:MM] logs time already spent, ending now or starting at HH:MM today
-  (create_task only).
+  (not with start_timer_new_task).
   due:, remind: and spent: may appear once each. On update_task the line's words replace the
-  title, its tags are added and its dates are set.
+  title, its tags are added, its dates are set and spent: is logged; a line with only tokens
+  (e.g. "spent:1h 9:00") keeps the title.
   Dates: today, tomorrow, yesterday, mon..sun (today or the next one), +3d, +2w,
   nwd (next working day), YYYY-MM-DD.`
 

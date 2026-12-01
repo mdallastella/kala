@@ -62,7 +62,7 @@ export function TaskDetail({ id, focusTitle, onClose }: Props) {
   const until = new Date(now + 86400000).toISOString().slice(0, 13) + ':00:00Z';
   const { data: entries = [] } = useEntries(FAR_PAST, until, id);
   // The title speaks the quick-add syntax, as when the task was added.
-  const { preview: titleParse, error: titleError } = useQuickParse(titleDraft != null && titleDraft !== task?.title ? titleDraft : null);
+  const { preview: titleParse, error: titleError } = useQuickParse(titleDraft != null && titleDraft !== task?.title ? titleDraft : null, true);
 
   useEffect(() => {
     if (focusTitle > 0) titleRef.current?.focus();
