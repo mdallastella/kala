@@ -98,6 +98,7 @@ Press `?` in the app for the full, context-aware list.
 | `x` `w` `D` `c` | close/reopen, pending, delegated, cancel |
 | `1`–`3` `0` | priority, clear priority (back to the due-date priority) |
 | `s` `d` `r` `t` `p` `e` `Del` | timer, due, reminder, tags, project, edit title, delete |
+| `l` | log time already spent on the focused task (`1h30m 9:00`, `45m`) |
 | `Space` `V` `* a` `* n` | select, range select, all, none — actions then apply to the selection |
 | `b` | open a pending briefing / wrap-up |
 
@@ -121,8 +122,9 @@ mode). `Tab` completes `#tags` (including unused namespace values such as `#stat
 `!priorities`.
 
 Editing a task's title speaks the same syntax: `Fix login #bug !high due:fri` renames the task to "Fix login",
-adds the tags and sets the due date. Tags are only added; remove them from the tag list. `spent:` only works
-when adding a task.
+adds the tags and sets the due date. Tags are only added; remove them from the tag list. `spent:1h 9:00` logs
+time on the task. A line with only tokens (`spent:45m`, `#bug due:fri`) keeps the title; the same goes for the
+`quick` field of `PATCH /tasks/{id}` and MCP `update_task`.
 
 ### Filter language
 

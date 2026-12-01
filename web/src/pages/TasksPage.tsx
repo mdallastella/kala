@@ -172,6 +172,7 @@ export function TasksPage({ query, title = 'Tasks' }: Props) {
     { keys: 's', description: 'Start / stop timer', group: g, run: toggleTimer },
     { keys: 'd', description: 'Set due date', group: g, run: () => targets().length && ui.pickDate(targets(), 'due') },
     { keys: 'r', description: 'Set reminder', group: g, run: () => targets().length && ui.pickDate(targets(), 'remind') },
+    { keys: 'l', description: 'Log time spent', group: g, run: () => focused && ui.logTime(focused) },
     { keys: 't', description: 'Edit tags', group: g, run: () => targets().length && ui.pickTags(targets()) },
     { keys: 'p', description: 'Edit project', group: g, run: () => targets().length && ui.pickTags(targets(), 'project') },
     { keys: 'delete', description: 'Delete (undo available)', group: g, run: deleteTargets },

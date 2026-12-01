@@ -850,6 +850,49 @@ func TestQuickAddSpent(t *testing.T) {
 	}
 }
 
+func TestUpdateSpent(t *testing.T) {
+	s, c := newService(t)
+	ctx := context.Background()
+	uid := register(t, s, "u@example.com")
+	c.advance(30 * time.Second)
+	task := mustCreate(t, s, uid, service.TaskInput{Title: "Call bob"})
+	entries := func() []service.TimeEntry {
+		t.Helper()
+		list, err := s.TimeEntries(ctx, uid, service.EntryFilter{From: start.Add(-6 * time.Hour), To: c.t, TaskID: task.ID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return list
+	}
+
+	// A token-only line keeps the title and logs an entry ending now.
+	got, err := s.UpdateTask(ctx, uid, task.ID, service.TaskPatch{Quick: "spent:45m"})
+	if err != nil || got.Title != "Call bob" || got.TrackedSeconds != 45*60 {
+		t.Fatalf("spent:45m = %+v, %v", got, err)
+	}
+	if e := entries(); len(e) != 1 || !e[0].StartedAt.Equal(start.Add(-45*time.Minute)) {
+		t.Errorf("entries = %+v", e)
+	}
+
+	// With a title the task is renamed too; 8:00 Rome is 06:00 UTC.
+	got, err = s.UpdateTask(ctx, uid, task.ID, service.TaskPatch{Quick: "Call Bob back spent:1h 8:00"})
+	if err != nil || got.Title != "Call Bob back" || got.TrackedSeconds != 105*60 {
+		t.Fatalf("titled spent = %+v, %v", got, err)
+	}
+	at8 := func(e service.TimeEntry) bool { return e.StartedAt.Equal(start.Add(-2 * time.Hour)) }
+	if e := entries(); len(e) != 2 || !slices.ContainsFunc(e, at8) {
+		t.Errorf("entries = %+v", e)
+	}
+
+	// Ending in the future is rejected and logs nothing.
+	if _, err := s.UpdateTask(ctx, uid, task.ID, service.TaskPatch{Quick: "spent:1h 9:30"}); !service.IsCode(err, service.CodeInvalid) {
+		t.Errorf("spent ending in the future: want invalid, got %v", err)
+	}
+	if e := entries(); len(e) != 2 {
+		t.Errorf("entries after rejected spent = %d", len(e))
+	}
+}
+
 func TestQuickPreviewAndUpdate(t *testing.T) {
 	s, _ := newService(t)
 	ctx := context.Background()
@@ -864,6 +907,16 @@ func TestQuickPreviewAndUpdate(t *testing.T) {
 	if p, err := s.ParseQuick(ctx, uid, "x !2"); err != nil || !slices.Equal(p.Tags, []string{"priority:medium"}) {
 		t.Errorf("!2 = %v, %v", p, err)
 	}
+	// An edit preview allows a line with only tokens; a new task needs a title.
+	if p, err := s.ParseQuickEdit(ctx, uid, "spent:30m"); err != nil || p.Title != "" || p.Spent == nil {
+		t.Errorf("edit spent:30m = %+v, %v", p, err)
+	}
+	if _, err := s.ParseQuick(ctx, uid, "spent:30m"); err == nil {
+		t.Error("ParseQuick without a title: want error")
+	}
+	if _, err := s.ParseQuickEdit(ctx, uid, "x !urgent"); err == nil {
+		t.Error("ParseQuickEdit applies the namespace rules: want error")
+	}
 
 	task := mustCreate(t, s, uid, service.TaskInput{Quick: "Draft #a !low"})
 	got, err := s.UpdateTask(ctx, uid, task.ID, service.TaskPatch{Quick: "Final draft #b !high due:2026-11-02 remind:+30m"})
@@ -874,13 +927,15 @@ func TestQuickPreviewAndUpdate(t *testing.T) {
 		got.DueDate == nil || *got.DueDate != "2026-11-02" || got.RemindAt == nil {
 		t.Errorf("quick update = %+v", got)
 	}
-	// Fields set explicitly win over the quick line; spent: is for new tasks only.
+	// Fields set explicitly win over the quick line.
 	got, err = s.UpdateTask(ctx, uid, task.ID, service.TaskPatch{Quick: "Ignored due:2026-12-01", Title: service.Some("Kept")})
 	if err != nil || got.Title != "Kept" || *got.DueDate != "2026-12-01" {
 		t.Errorf("explicit title = %+v, %v", got, err)
 	}
-	if _, err := s.UpdateTask(ctx, uid, task.ID, service.TaskPatch{Quick: "x spent:30m"}); err == nil {
-		t.Error("spent on update: want error")
+	// A line with only tokens keeps the title.
+	got, err = s.UpdateTask(ctx, uid, task.ID, service.TaskPatch{Quick: "#c"})
+	if err != nil || got.Title != "Kept" || !slices.Contains(got.Tags, "c") {
+		t.Errorf("token-only update = %+v, %v", got, err)
 	}
 
 	other := mustCreate(t, s, uid, service.TaskInput{Title: "Other"})

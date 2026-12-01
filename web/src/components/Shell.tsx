@@ -31,6 +31,7 @@ import { tasksPath, useCurrentQuery } from '../lib/useCurrentQuery';
 import { CommandPalette, type Command } from './CommandPalette';
 import { ConfirmDialog } from './ConfirmDialog';
 import { DatePrompt } from './DatePrompt';
+import { SpentPrompt } from './SpentPrompt';
 import { Notifications } from './Notifications';
 import { QuickAdd } from './QuickAdd';
 import { Sidebar, useTagQuery } from './Sidebar';
@@ -64,6 +65,7 @@ export function Shell() {
   const [help, setHelp] = useState(false);
   const [tagPick, setTagPick] = useState<{ tasks: Task[]; mode: 'tags' | 'project' } | null>(null);
   const [datePick, setDatePick] = useState<{ tasks: Task[]; kind: 'due' | 'remind' } | null>(null);
+  const [spentTask, setSpentTask] = useState<Task | null>(null);
   const [confirmReq, setConfirmReq] = useState<{ opts: ConfirmOptions; resolve: (ok: boolean) => void } | null>(null);
   const { q: currentQuery } = useCurrentQuery();
   // Draft filter text while the user edits it; null shows the current query.
@@ -85,6 +87,7 @@ export function Shell() {
       help: () => setHelp(true),
       pickTags: (tasks, mode = 'tags') => setTagPick({ tasks, mode }),
       pickDate: (tasks, kind) => setDatePick({ tasks, kind }),
+      logTime: (task) => setSpentTask(task),
       confirm,
       currentQuery,
     }),
@@ -236,6 +239,7 @@ export function Shell() {
         />
       )}
       {datePick && <DatePrompt tasks={datePick.tasks} kind={datePick.kind} onClose={() => setDatePick(null)} onError={notify} />}
+      {spentTask && <SpentPrompt task={spentTask} onClose={() => setSpentTask(null)} onError={notify} />}
       <Notifications onConnected={onConnected} />
       <Snackbar
         key={toast?.key}

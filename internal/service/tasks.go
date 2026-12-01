@@ -358,6 +358,17 @@ type TaskInput struct {
 // ParseQuick parses a quick-add line for a user. Its tags are checked against
 // the namespace rules, so a preview fails exactly when saving would.
 func (s *Service) ParseQuick(ctx context.Context, userID int64, line string) (*quickadd.Result, error) {
+	return s.parseQuick(ctx, userID, line, quickadd.Parse)
+}
+
+// ParseQuickEdit is ParseQuick for a line that edits an existing task: a line
+// with only tokens is valid and keeps the task's title.
+func (s *Service) ParseQuickEdit(ctx context.Context, userID int64, line string) (*quickadd.Result, error) {
+	return s.parseQuick(ctx, userID, line, quickadd.ParseEdit)
+}
+
+func (s *Service) parseQuick(ctx context.Context, userID int64, line string,
+	parse func(string, time.Time, dates.Calendar, []string) (quickadd.Result, error)) (*quickadd.Result, error) {
 	cal, err := s.calendar(ctx, s.db, userID)
 	if err != nil {
 		return nil, err
@@ -372,7 +383,7 @@ func (s *Service) ParseQuick(ctx context.Context, userID int64, line string) (*q
 			prios = append(prios, v.Value)
 		}
 	}
-	res, err := quickadd.Parse(line, s.now(), cal, prios)
+	res, err := parse(line, s.now(), cal, prios)
 	if err != nil {
 		return nil, errf(CodeInvalid, "%s", err.Error())
 	}
@@ -449,13 +460,21 @@ func (s *Service) createTask(ctx context.Context, tx *sql.Tx, userID int64, in T
 	if err := setTaskTags(ctx, tx, userID, id, set); err != nil {
 		return 0, err
 	}
-	if in.spent != nil {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO time_entries (user_id, task_id, started_at, stopped_at) VALUES (?, ?, ?, ?)",
-			userID, id, ts(in.spent.StartedAt), ts(in.spent.StoppedAt)); err != nil {
-			return 0, err
-		}
+	if err := insertSpent(ctx, tx, userID, id, in.spent); err != nil {
+		return 0, err
 	}
 	return id, s.recomputeEnded(ctx, tx, userID, []int64{id})
+}
+
+// insertSpent logs a quick-add spent: interval, if any, as a completed time
+// entry on the task.
+func insertSpent(ctx context.Context, tx *sql.Tx, userID, taskID int64, iv *quickadd.Interval) error {
+	if iv == nil {
+		return nil
+	}
+	_, err := tx.ExecContext(ctx, "INSERT INTO time_entries (user_id, task_id, started_at, stopped_at) VALUES (?, ?, ?, ?)",
+		userID, taskID, ts(iv.StartedAt), ts(iv.StoppedAt))
+	return err
 }
 
 // CreateTask creates a task.
@@ -481,8 +500,9 @@ func (s *Service) CreateTask(ctx context.Context, userID int64, in TaskInput) (*
 
 // TaskPatch is a partial task update. Tags replaces the whole tag set;
 // AddTags/RemoveTags edit it incrementally. Quick is a quick-add line: its
-// title replaces the title, its tags are added and its due date and reminder
-// are set, unless the patch sets those fields itself.
+// title, when it has one, replaces the title, its tags are added, its due
+// date and reminder are set, unless the patch sets those fields itself, and
+// its spent: interval is logged as a completed time entry.
 type TaskPatch struct {
 	Quick      string              `json:"quick"`
 	Title      Optional[string]    `json:"title"`
@@ -495,6 +515,8 @@ type TaskPatch struct {
 	// Closed closes (true) or reopens (false) the task via the status
 	// namespace.
 	Closed Optional[bool] `json:"closed"`
+
+	spent *quickadd.Interval
 }
 
 // resolvePatch merges a patch's quick-add line into its fields.
@@ -502,14 +524,12 @@ func (s *Service) resolvePatch(ctx context.Context, userID int64, p TaskPatch) (
 	if p.Quick == "" {
 		return p, nil
 	}
-	res, err := s.ParseQuick(ctx, userID, p.Quick)
+	res, err := s.ParseQuickEdit(ctx, userID, p.Quick)
 	if err != nil {
 		return p, err
 	}
-	if res.Spent != nil {
-		return p, errf(CodeInvalid, "spent: only works when adding a task; log time on the Time page")
-	}
-	if !p.Title.Set {
+	p.spent = res.Spent
+	if !p.Title.Set && res.Title != "" {
 		p.Title = Some(res.Title)
 	}
 	p.AddTags = append(p.AddTags, res.Tags...)
@@ -581,7 +601,10 @@ func (s *Service) updateTask(ctx context.Context, tx *sql.Tx, userID, id int64, 
 	if _, err := tx.ExecContext(ctx, "UPDATE tasks SET "+strings.Join(sets, ", ")+" WHERE id = ?", append(args, id)...); err != nil { //nolint:gosec // see above
 		return err
 	}
-	if !p.Tags.Set && len(p.AddTags) == 0 && len(p.RemoveTags) == 0 && !p.Closed.Set {
+	if err := insertSpent(ctx, tx, userID, id, p.spent); err != nil {
+		return err
+	}
+	if !p.Tags.Set && len(p.AddTags) == 0 && len(p.RemoveTags) == 0 && !p.Closed.Set && p.spent == nil {
 		return nil
 	}
 	rules, err := s.rules(ctx, tx, userID)

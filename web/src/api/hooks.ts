@@ -79,10 +79,14 @@ export const useReport = (from: string, to: string, group: string, q = '') =>
       ),
   });
 
-export const parseQuick = (quick: string) => post<QuickParse>('/tasks/parse', { quick });
+/** Parses a quick-add line; edit parses it as an edit of an existing task, where the title is optional. */
+export const parseQuick = (quick: string, edit = false) => post<QuickParse>('/tasks/parse', edit ? { quick, edit } : { quick });
 
 export interface TaskPatch {
-  /** Quick-add line: its words replace the title, its tags are added and its dates set. */
+  /**
+   * Quick-add line: its words replace the title (a line with only tokens keeps it), its tags are
+   * added, its dates set and its spent: interval logged.
+   */
   quick?: string;
   title?: string;
   notes?: string;

@@ -101,3 +101,20 @@ func TestParsePriorityOrder(t *testing.T) {
 		t.Error("!5 with 4 priorities: want error")
 	}
 }
+
+func TestParseEdit(t *testing.T) {
+	rome, _ := time.LoadLocation("Europe/Rome")
+	cal := dates.Calendar{Loc: rome}
+	now := time.Date(2026, 10, 21, 10, 0, 30, 0, rome)
+	r, err := ParseEdit("spent:1h 9:00", now, cal, nil)
+	if err != nil || r.Title != "" || r.Spent == nil ||
+		r.Spent.StartedAt.In(rome).Format("15:04") != "09:00" || r.Spent.StoppedAt.In(rome).Format("15:04") != "10:00" {
+		t.Errorf("spent:1h 9:00 = %+v, %v", r, err)
+	}
+	if r, err := ParseEdit("#a", now, cal, nil); err != nil || r.Title != "" || !slices.Equal(r.Tags, []string{"a"}) {
+		t.Errorf("#a = %+v, %v", r, err)
+	}
+	if _, err := Parse("spent:1h", now, cal, nil); err == nil {
+		t.Error("Parse without a title: want error")
+	}
+}
