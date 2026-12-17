@@ -53,8 +53,9 @@ type Task struct {
 	// stopped tracked time.
 	Subtasks               SubtaskCount `json:"subtasks"`
 	SubtasksTrackedSeconds int64        `json:"subtasks_tracked_seconds"`
-
-	deletedWith *int64
+	// DeletedWith, for a task in the trash, is the parent whose trashing
+	// trashed it: restoring or purging that parent restores or purges it.
+	DeletedWith *int64 `json:"deleted_with,omitempty"`
 }
 
 // maxTitle is the longest title, in characters.
@@ -215,7 +216,7 @@ func scanTasks(ctx context.Context, q querier, query string, args ...any) ([]Tas
 			t.ParentID = &parent.Int64
 		}
 		if deletedWith.Valid {
-			t.deletedWith = &deletedWith.Int64
+			t.DeletedWith = &deletedWith.Int64
 		}
 		t.DueDate = nullString(due)
 		t.RemindAt, t.RemindedAt, t.EndedAt, t.DeletedAt = nullTime(remind), nullTime(reminded), nullTime(closed), nullTime(del)

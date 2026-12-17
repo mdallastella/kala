@@ -21,6 +21,7 @@ package quickadd
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -70,10 +71,29 @@ const (
 	KeyBlockedBy = "blockedby"
 )
 
-// IsReserved reports whether a tag name uses a reserved relation key.
+// ReservedKeys are the key: forms that quick-add and filters read as task
+// relations (blocked: and subtasks: are filter terms), so tags can't use them
+// as a namespace. A bare tag such as #parent is fine.
+var ReservedKeys = []string{KeyParent, KeyBlocks, KeyBlockedBy, "blocked", "subtasks"}
+
+// IsReservedKey reports whether a namespace name is a reserved key.
+func IsReservedKey(ns string) bool {
+	return slices.Contains(ReservedKeys, strings.ToLower(ns))
+}
+
+// IsReserved reports whether a tag name is in a reserved key's namespace.
 func IsReserved(tag string) bool {
-	ns, _, _ := strings.Cut(strings.ToLower(tag), ":")
-	return ns == KeyParent || ns == KeyBlocks || ns == KeyBlockedBy
+	ns, _, ok := strings.Cut(tag, ":")
+	return ok && IsReservedKey(ns)
+}
+
+// Unreserve renames a tag in a reserved namespace, parent:x to parent-tag:x,
+// for data made before the keys were reserved; other tags are unchanged.
+func Unreserve(tag string) string {
+	if ns, rest, ok := strings.Cut(tag, ":"); ok && IsReservedKey(ns) {
+		return ns + "-tag:" + rest
+	}
+	return tag
 }
 
 // ParseIDs parses a comma-separated list of task ids.

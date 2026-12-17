@@ -40,6 +40,8 @@ export interface Task {
   subtasks: { open: number; total: number };
   /** Stopped tracked time of the subtasks. */
   subtasks_tracked_seconds: number;
+  /** In the trash: the parent whose trashing trashed this task (restore/purge follow it). */
+  deleted_with?: number | null;
 }
 
 export interface TaskRef {
