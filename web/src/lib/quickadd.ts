@@ -35,3 +35,30 @@ export function completeToken(text: string, value: string): string {
 export function spentExpr(input: string): string {
   return input.trim().replace(/^spent:\s*/i, '').trim();
 }
+
+export type RelationKey = 'parent' | 'blocks' | 'blockedby';
+
+/**
+ * The task id being typed at the end of the input after parent:, blocks: or blockedby: (or
+ * -blocks: / -blockedby:), if any. partial is what follows the colon or the last comma.
+ */
+export function currentRelation(text: string): { key: RelationKey; partial: string } | null {
+  const m = text.match(/(?:^|\s)-?(parent|blocks|blockedby):(?:[^\s,]*,)*([^\s,]*)$/i);
+  return m ? { key: m[1].toLowerCase() as RelationKey, partial: m[2].replace(/^#/, '') } : null;
+}
+
+/**
+ * The filter that finds tasks to link while a relation token is typed: open tasks whose title or
+ * notes contain partial, most recently active first. A parent must itself be top-level. Typing
+ * digits offers no search: they are the id.
+ */
+export function relationQuery(r: { key: RelationKey; partial: string }, openQuery: string): string | null {
+  if (/^\d+$/.test(r.partial) || r.partial.toLowerCase() === 'none') return null;
+  const words = r.partial.replace(/["]/g, '').trim();
+  return [words && `"${words}"`, r.key === 'parent' && 'parent:none', openQuery, 'sort:-activity'].filter(Boolean).join(' ');
+}
+
+/** Replaces the id being typed after a relation key with id. */
+export function completeRelation(text: string, id: number): string {
+  return text.replace(/[^\s,:]*$/, `${id} `);
+}

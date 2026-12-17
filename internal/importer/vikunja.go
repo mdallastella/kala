@@ -93,11 +93,77 @@ func vikunja(data []byte, loc *time.Location, now time.Time) ([]*task, error) {
 			out = append(out, convertVikunjaTask(vt, projectTags[vt.ProjectID], known, titles, loc, now))
 		}
 	}
+	linkVikunja(projects, out, titles)
 	return out, nil
+}
+
+// mappedRelations are the Vikunja relation kinds kala represents; the others
+// are written into the notes.
+var mappedRelations = map[string]bool{"subtask": true, "parenttask": true, "blocking": true, "blocked": true}
+
+// linkVikunja sets parents and blocks from Vikunja relations between tasks of
+// the export. Vikunja nests subtasks at any depth; kala has one level, so a
+// subtask is attached to its topmost ancestor.
+func linkVikunja(projects []vikProject, out []*task, titles map[int64]string) {
+	parent := map[int64]int64{}
+	blocks := map[int64][]int64{}
+	addBlock := func(from, to int64) {
+		if from != to && !slices.Contains(blocks[from], to) {
+			blocks[from] = append(blocks[from], to)
+		}
+	}
+	for _, p := range projects {
+		for _, vt := range p.Tasks {
+			for kind, refs := range vt.RelatedTasks {
+				for _, r := range refs {
+					if _, ok := titles[r.ID]; !ok || r.ID == vt.ID {
+						continue
+					}
+					switch kind {
+					case "parenttask":
+						if _, ok := parent[vt.ID]; !ok {
+							parent[vt.ID] = r.ID
+						}
+					case "subtask":
+						if _, ok := parent[r.ID]; !ok {
+							parent[r.ID] = vt.ID
+						}
+					case "blocking":
+						addBlock(vt.ID, r.ID)
+					case "blocked":
+						addBlock(r.ID, vt.ID)
+					}
+				}
+			}
+		}
+	}
+	root := func(id int64) int64 {
+		seen := map[int64]bool{id: true}
+		for {
+			p, ok := parent[id]
+			if !ok || seen[p] {
+				return id
+			}
+			seen[p] = true
+			id = p
+		}
+	}
+	for _, t := range out {
+		if _, ok := parent[t.ID]; ok {
+			if r := root(t.ID); r != t.ID {
+				t.ParentID = &r
+			}
+		}
+		if b := blocks[t.ID]; len(b) > 0 {
+			slices.Sort(b)
+			t.BlocksIDs = b
+		}
+	}
 }
 
 func convertVikunjaTask(vt vikTask, project string, known map[string]bool, titles map[int64]string, loc *time.Location, now time.Time) *task {
 	t := &task{ExportTask: service.ExportTask{Entries: []service.ExportEntry{}}}
+	t.ID = vt.ID
 	t.Title = truncate(strings.TrimSpace(vt.Title), maxTitle)
 	if t.Title == "" {
 		t.Title = "(untitled)"
@@ -182,6 +248,9 @@ func vikunjaNotes(vt vikTask, titles map[int64]string) string {
 	slices.Sort(kinds)
 	for _, k := range kinds {
 		for _, ref := range vt.RelatedTasks[k] {
+			if _, ok := titles[ref.ID]; ok && mappedRelations[k] {
+				continue // linked by linkVikunja
+			}
 			title := ref.Title
 			if title == "" {
 				title = titles[ref.ID]

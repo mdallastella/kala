@@ -133,6 +133,62 @@ func TestVikunja(t *testing.T) {
 	}
 }
 
+func TestVikunjaRelations(t *testing.T) {
+	const data = `[{"id": 1, "title": "Work", "tasks": [
+	  {"id": 1, "title": "Root", "related_tasks": {"subtask": [{"id": 2}], "blocking": [{"id": 4}]}},
+	  {"id": 2, "title": "Mid", "related_tasks": {"parenttask": [{"id": 1}], "subtask": [{"id": 3}]}},
+	  {"id": 3, "title": "Leaf", "related_tasks": {"parenttask": [{"id": 2}], "copiedfrom": [{"id": 1}], "blocked": [{"id": 99, "title": "Gone"}]}},
+	  {"id": 4, "title": "Waiting", "related_tasks": {"blocked": [{"id": 1}]}}
+	]}]`
+	tasks, err := vikunja([]byte(data), rome, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentOf := func(title string) int64 {
+		if p := byID(tasks, title, 0).ParentID; p != nil {
+			return *p
+		}
+		return 0
+	}
+	// Leaf's grandparent becomes its parent: kala nests one level.
+	if parentOf("Root") != 0 || parentOf("Mid") != 1 || parentOf("Leaf") != 1 {
+		t.Errorf("parents: root %d mid %d leaf %d", parentOf("Root"), parentOf("Mid"), parentOf("Leaf"))
+	}
+	if got := byID(tasks, "Root", 0).BlocksIDs; !slices.Equal(got, []int64{4}) {
+		t.Errorf("Root blocks %v", got)
+	}
+	// Unmapped kinds, and links to tasks outside the export, stay in the notes.
+	if n := byID(tasks, "Leaf", 0).Notes; n != "Blocked by: Gone\nCopied from: Root" {
+		t.Errorf("Leaf notes = %q", n)
+	}
+	if n := byID(tasks, "Root", 0).Notes; n != "" {
+		t.Errorf("Root notes = %q", n)
+	}
+
+	// Through the service: the relations survive the import.
+	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	svc := service.New(db, nil, func() time.Time { return now })
+	u, err := svc.Register(context.Background(), "a@example.com", "password123", "UTC", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex, _, err := Convert([]byte(data), nil, rome, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Import(context.Background(), u.ID, ex); err != nil {
+		t.Fatal(err)
+	}
+	list, err := svc.Tasks(context.Background(), u.ID, service.ListOptions{Query: "subtasks:any"})
+	if err != nil || len(list) != 1 || list[0].Title != "Root" || list[0].Subtasks.Total != 2 || len(list[0].Blocks) != 1 {
+		t.Fatalf("imported: %v %+v", err, list)
+	}
+}
+
 func TestVikunjaErrors(t *testing.T) {
 	if _, err := vikunja(zipped(t, "other.json", "[]"), rome, now); err == nil || !strings.Contains(err.Error(), "data.json") {
 		t.Errorf("err = %v", err)

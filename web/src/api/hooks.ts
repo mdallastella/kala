@@ -96,6 +96,14 @@ export interface TaskPatch {
   add_tags?: string[];
   remove_tags?: string[];
   closed?: boolean;
+  /** With closed: true, also close the open subtasks. */
+  close_cascade?: boolean;
+  /** Parent task; null makes the task top-level. */
+  parent_id?: number | null;
+  add_blocks?: number[];
+  remove_blocks?: number[];
+  add_blocked_by?: number[];
+  remove_blocked_by?: number[];
 }
 
 export interface BulkInput {
@@ -104,6 +112,8 @@ export interface BulkInput {
   tags?: string[];
   due_date?: string | null;
   remind_at?: string | null;
+  /** For close: also close the tasks' open subtasks. */
+  cascade?: boolean;
 }
 
 /** Mutations invalidate locally as well, in case the event stream is down. */
@@ -117,7 +127,7 @@ export function useActions() {
     // eslint-disable-next-line react-hooks/rules-of-hooks -- fixed call order
     useMutation({ mutationFn: fn, onSuccess: done(...kinds) });
   return {
-    create: m((in_: { quick?: string; title?: string; tags?: string[] }) => post<Task>('/tasks', in_), 'tasks', 'tags'),
+    create: m((in_: { quick?: string; title?: string; tags?: string[]; parent_id?: number }) => post<Task>('/tasks', in_), 'tasks', 'tags'),
     update: m(({ id, ...p }: TaskPatch & { id: number }) => patch<Task>(`/tasks/${id}`, p), 'tasks', 'tags', 'timers'),
     remove: m((id: number) => del(`/tasks/${id}`), 'tasks', 'tags', 'timers'),
     restore: m((id: number) => post<Task>(`/tasks/${id}/restore`), 'tasks', 'tags'),

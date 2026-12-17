@@ -40,6 +40,21 @@ type Task struct {
 	// comes from the due date because the task has no priority tag.
 	Priority        string `json:"priority,omitempty"`
 	PriorityDerived bool   `json:"priority_derived,omitempty"`
+	// ParentID is the task's parent; Parent describes it unless it is in the
+	// trash.
+	ParentID *int64   `json:"parent_id"`
+	Parent   *TaskRef `json:"parent,omitempty"`
+	// Blocks are the tasks this one blocks, BlockedBy those blocking it.
+	// Blocked reports a blocker that has not ended.
+	Blocks    []TaskRef `json:"blocks"`
+	BlockedBy []TaskRef `json:"blocked_by"`
+	Blocked   bool      `json:"blocked"`
+	// Subtasks counts the task's subtasks; SubtasksTrackedSeconds is their
+	// stopped tracked time.
+	Subtasks               SubtaskCount `json:"subtasks"`
+	SubtasksTrackedSeconds int64        `json:"subtasks_tracked_seconds"`
+
+	deletedWith *int64
 }
 
 // maxTitle is the longest title, in characters.
@@ -175,7 +190,7 @@ const taskColumns = `t.id, t.title, t.notes, t.due_date, t.remind_at, t.reminded
 	(SELECT e.started_at FROM time_entries e WHERE e.task_id = t.id AND e.stopped_at IS NULL),
 	(SELECT COALESCE(SUM(CAST(ROUND((julianday(e.stopped_at) - julianday(e.started_at)) * 86400) AS INTEGER)), 0)
 		FROM time_entries e WHERE e.task_id = t.id AND e.stopped_at IS NOT NULL),
-	(SELECT MAX(e.started_at) FROM time_entries e WHERE e.task_id = t.id)`
+	(SELECT MAX(e.started_at) FROM time_entries e WHERE e.task_id = t.id), t.parent_id, t.deleted_with`
 
 func scanTasks(ctx context.Context, q querier, query string, args ...any) ([]Task, error) {
 	rows, err := q.QueryContext(ctx, query, args...)
@@ -190,10 +205,17 @@ func scanTasks(ctx context.Context, q querier, query string, args ...any) ([]Tas
 			t                                                 Task
 			due, remind, reminded, closed, del, runs, tracked sql.NullString
 			created, updated                                  string
+			parent, deletedWith                               sql.NullInt64
 		)
 		if err := rows.Scan(&t.ID, &t.Title, &t.Notes, &due, &remind, &reminded, &closed, &del, &created, &updated,
-			&runs, &t.TrackedSeconds, &tracked); err != nil {
+			&runs, &t.TrackedSeconds, &tracked, &parent, &deletedWith); err != nil {
 			return nil, err
+		}
+		if parent.Valid {
+			t.ParentID = &parent.Int64
+		}
+		if deletedWith.Valid {
+			t.deletedWith = &deletedWith.Int64
 		}
 		t.DueDate = nullString(due)
 		t.RemindAt, t.RemindedAt, t.EndedAt, t.DeletedAt = nullTime(remind), nullTime(reminded), nullTime(closed), nullTime(del)
@@ -208,6 +230,9 @@ func scanTasks(ctx context.Context, q querier, query string, args ...any) ([]Tas
 	}
 	if len(ids) == 0 {
 		return out, nil
+	}
+	if err := fillRelations(ctx, q, out); err != nil {
+		return nil, err
 	}
 	trows, err := q.QueryContext(ctx, `SELECT tt.task_id, g.name FROM task_tags tt JOIN tags g ON g.id = tt.tag_id
 		WHERE tt.task_id IN (SELECT value FROM json_each(?)) ORDER BY g.name`, idsJSON(ids))
@@ -351,6 +376,12 @@ type TaskInput struct {
 	Tags     []string   `json:"tags,omitempty"`
 	DueDate  *string    `json:"due_date,omitempty"`
 	RemindAt *time.Time `json:"remind_at,omitempty"`
+	// ParentID makes the new task a subtask; it inherits the parent's
+	// project unless it names one. Blocks and BlockedBy link it to other
+	// tasks.
+	ParentID  *int64  `json:"parent_id,omitempty"`
+	Blocks    []int64 `json:"blocks,omitempty"`
+	BlockedBy []int64 `json:"blocked_by,omitempty"`
 
 	spent *quickadd.Interval
 }
@@ -389,6 +420,11 @@ func (s *Service) parseQuick(ctx context.Context, userID int64, line string,
 	}
 	if _, err := rules.Apply(nil, res.Tags, nil); err != nil {
 		return nil, errf(CodeInvalid, "%s", err.Error())
+	}
+	if refs := res.IDs(); len(refs) > 0 {
+		if res.Refs, err = taskTitles(ctx, s.db, userID, refs); err != nil {
+			return nil, err
+		}
 	}
 	return &res, nil
 }
@@ -431,6 +467,11 @@ func (s *Service) resolveInput(ctx context.Context, userID int64, in TaskInput) 
 			in.RemindAt = res.RemindAt
 		}
 		in.spent = res.Spent
+		if in.ParentID == nil {
+			in.ParentID = res.ParentID
+		}
+		in.Blocks = append(in.Blocks, res.Blocks...)
+		in.BlockedBy = append(in.BlockedBy, res.BlockedBy...)
 	}
 	var err error
 	if in.Title, err = validateTitle(in.Title); err != nil {
@@ -439,6 +480,9 @@ func (s *Service) resolveInput(ctx context.Context, userID int64, in TaskInput) 
 	if in.Tags, err = tags.NormalizeAll(in.Tags); err != nil {
 		return in, errf(CodeInvalid, "%s", err.Error())
 	}
+	if err := checkReserved(in.Tags); err != nil {
+		return in, err
+	}
 	return in, validateDue(in.DueDate)
 }
 
@@ -446,6 +490,14 @@ func (s *Service) createTask(ctx context.Context, tx *sql.Tx, userID int64, in T
 	rules, err := s.rules(ctx, tx, userID)
 	if err != nil {
 		return 0, err
+	}
+	if in.ParentID != nil {
+		if _, err := liveTask(ctx, tx, userID, *in.ParentID); err != nil {
+			return 0, err
+		}
+		if in.Tags, err = inheritProject(ctx, tx, *in.ParentID, in.Tags); err != nil {
+			return 0, err
+		}
 	}
 	set, err := rules.Apply(nil, in.Tags, nil)
 	if err != nil {
@@ -461,6 +513,13 @@ func (s *Service) createTask(ctx context.Context, tx *sql.Tx, userID int64, in T
 		return 0, err
 	}
 	if err := insertSpent(ctx, tx, userID, id, in.spent); err != nil {
+		return 0, err
+	}
+	rel := relationEdit{addBlocks: in.Blocks, addBlocked: in.BlockedBy}
+	if in.ParentID != nil {
+		rel.parent = Some(*in.ParentID)
+	}
+	if err := applyRelations(ctx, tx, userID, id, rel); err != nil {
 		return 0, err
 	}
 	return id, s.recomputeEnded(ctx, tx, userID, []int64{id})
@@ -515,8 +574,21 @@ type TaskPatch struct {
 	// Closed closes (true) or reopens (false) the task via the status
 	// namespace.
 	Closed Optional[bool] `json:"closed"`
+	// CloseCascade, with Closed true, also closes the task's open subtasks.
+	CloseCascade bool `json:"close_cascade"`
+	// ParentID sets the parent; null makes the task top-level.
+	ParentID        Optional[int64] `json:"parent_id"`
+	AddBlocks       []int64         `json:"add_blocks"`
+	RemoveBlocks    []int64         `json:"remove_blocks"`
+	AddBlockedBy    []int64         `json:"add_blocked_by"`
+	RemoveBlockedBy []int64         `json:"remove_blocked_by"`
 
 	spent *quickadd.Interval
+}
+
+func (p TaskPatch) relations() relationEdit {
+	return relationEdit{parent: p.ParentID, addBlocks: p.AddBlocks, removeBlocks: p.RemoveBlocks,
+		addBlocked: p.AddBlockedBy, removeBlked: p.RemoveBlockedBy}
 }
 
 // resolvePatch merges a patch's quick-add line into its fields.
@@ -539,6 +611,17 @@ func (s *Service) resolvePatch(ctx context.Context, userID int64, p TaskPatch) (
 	if !p.RemindAt.Set && res.RemindAt != nil {
 		p.RemindAt = Some(*res.RemindAt)
 	}
+	if !p.ParentID.Set {
+		if res.ParentClear {
+			p.ParentID = Optional[int64]{Set: true, Null: true}
+		} else if res.ParentID != nil {
+			p.ParentID = Some(*res.ParentID)
+		}
+	}
+	p.AddBlocks = append(p.AddBlocks, res.Blocks...)
+	p.AddBlockedBy = append(p.AddBlockedBy, res.BlockedBy...)
+	p.RemoveBlocks = append(p.RemoveBlocks, res.Unblocks...)
+	p.RemoveBlockedBy = append(p.RemoveBlockedBy, res.UnblockedBy...)
 	p.Quick = ""
 	return p, nil
 }
@@ -604,6 +687,11 @@ func (s *Service) updateTask(ctx context.Context, tx *sql.Tx, userID, id int64, 
 	if err := insertSpent(ctx, tx, userID, id, p.spent); err != nil {
 		return err
 	}
+	if rel := p.relations(); !rel.empty() {
+		if err := applyRelations(ctx, tx, userID, id, rel); err != nil {
+			return err
+		}
+	}
 	if !p.Tags.Set && len(p.AddTags) == 0 && len(p.RemoveTags) == 0 && !p.Closed.Set && p.spent == nil {
 		return nil
 	}
@@ -616,6 +704,9 @@ func (s *Service) updateTask(ctx context.Context, tx *sql.Tx, userID, id int64, 
 		if err != nil {
 			return errf(CodeInvalid, "%s", err.Error())
 		}
+		if err := checkReserved(set); err != nil {
+			return err
+		}
 		if set, err = rules.Apply(nil, set, nil); err != nil {
 			return errf(CodeInvalid, "%s", err.Error())
 		}
@@ -626,6 +717,9 @@ func (s *Service) updateTask(ctx context.Context, tx *sql.Tx, userID, id int64, 
 	add, err := tags.NormalizeAll(p.AddTags)
 	if err != nil {
 		return errf(CodeInvalid, "%s", err.Error())
+	}
+	if err := checkReserved(add); err != nil {
+		return err
 	}
 	remove, err := tags.NormalizeAll(p.RemoveTags)
 	if err != nil {
@@ -643,10 +737,16 @@ func (s *Service) updateTask(ctx context.Context, tx *sql.Tx, userID, id int64, 
 			return err
 		}
 	}
+	if p.Closed.Set && p.Closed.Value && p.CloseCascade {
+		if err := s.closeSubtasks(ctx, tx, rules, userID, id); err != nil {
+			return err
+		}
+	}
 	return s.recomputeEnded(ctx, tx, userID, []int64{id})
 }
 
-// DeleteTask moves a task to the trash, stopping its timer.
+// DeleteTask moves a task to the trash, stopping its timer. Its subtasks
+// go to the trash with it.
 func (s *Service) DeleteTask(ctx context.Context, userID, id int64) error {
 	err := s.tx(ctx, func(tx *sql.Tx) error { return s.deleteTask(ctx, tx, userID, id) })
 	if err == nil {
@@ -664,11 +764,17 @@ func (s *Service) deleteTask(ctx context.Context, tx *sql.Tx, userID, id int64) 
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE time_entries SET stopped_at = ? WHERE task_id = ? AND stopped_at IS NULL", now, id)
+	if _, err := tx.ExecContext(ctx, "UPDATE tasks SET deleted_at = ?, updated_at = ?, deleted_with = ? WHERE parent_id = ? AND user_id = ? AND deleted_at IS NULL",
+		now, now, id, id, userID); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE time_entries SET stopped_at = ? WHERE stopped_at IS NULL
+		AND (task_id = ? OR task_id IN (SELECT id FROM tasks WHERE deleted_with = ?))`, now, id, id)
 	return err
 }
 
-// RestoreTask takes a task out of the trash.
+// RestoreTask takes a task out of the trash, with the subtasks that went to
+// the trash with it.
 func (s *Service) RestoreTask(ctx context.Context, userID, id int64) (*Task, error) {
 	err := s.tx(ctx, func(tx *sql.Tx) error { return s.restoreTask(ctx, tx, userID, id) })
 	if err != nil {
@@ -679,19 +785,26 @@ func (s *Service) RestoreTask(ctx context.Context, userID, id int64) (*Task, err
 }
 
 func (s *Service) restoreTask(ctx context.Context, tx *sql.Tx, userID, id int64) error {
-	res, err := tx.ExecContext(ctx, "UPDATE tasks SET deleted_at = NULL, updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL",
-		ts(s.now()), id, userID)
+	now := ts(s.now())
+	res, err := tx.ExecContext(ctx, "UPDATE tasks SET deleted_at = NULL, deleted_with = NULL, updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL",
+		now, id, userID)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	_, err = tx.ExecContext(ctx, "UPDATE tasks SET deleted_at = NULL, deleted_with = NULL, updated_at = ? WHERE deleted_with = ? AND user_id = ? AND deleted_at IS NOT NULL",
+		now, id, userID)
+	return err
 }
 
-// PurgeTask permanently deletes a task from the trash.
+// PurgeTask permanently deletes a task from the trash, with the subtasks
+// that went to the trash with it.
 func (s *Service) PurgeTask(ctx context.Context, userID, id int64) error {
+	if _, err := s.db.ExecContext(ctx, "DELETE FROM tasks WHERE deleted_with = ? AND user_id = ? AND deleted_at IS NOT NULL", id, userID); err != nil {
+		return err
+	}
 	res, err := s.db.ExecContext(ctx, "DELETE FROM tasks WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL", id, userID)
 	if err != nil {
 		return err
@@ -736,6 +849,8 @@ type BulkInput struct {
 	Tags     []string            `json:"tags,omitempty"`
 	DueDate  Optional[string]    `json:"due_date"`
 	RemindAt Optional[time.Time] `json:"remind_at"`
+	// Cascade, for close, also closes the tasks' open subtasks.
+	Cascade bool `json:"cascade"`
 }
 
 // Bulk applies an operation to many tasks in one transaction.
@@ -747,7 +862,15 @@ func (s *Service) Bulk(ctx context.Context, userID int64, in BulkInput) error {
 		return errf(CodeInvalid, "too many tasks")
 	}
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		for _, id := range in.IDs {
+		ids := in.IDs
+		if in.Op == BulkDelete || in.Op == BulkRestore {
+			// Parents first, so their subtasks go to the trash with them.
+			var err error
+			if ids, err = parentsFirst(ctx, tx, userID, ids); err != nil {
+				return err
+			}
+		}
+		for _, id := range ids {
 			var err error
 			switch in.Op {
 			case BulkAddTags:
@@ -765,13 +888,19 @@ func (s *Service) Bulk(ctx context.Context, userID int64, in BulkInput) error {
 				}
 				err = s.updateTask(ctx, tx, userID, id, TaskPatch{RemindAt: in.RemindAt})
 			case BulkClose:
-				err = s.updateTask(ctx, tx, userID, id, TaskPatch{Closed: Some(true)})
+				err = s.updateTask(ctx, tx, userID, id, TaskPatch{Closed: Some(true), CloseCascade: in.Cascade})
 			case BulkReopen:
 				err = s.updateTask(ctx, tx, userID, id, TaskPatch{Closed: Some(false)})
 			case BulkDelete:
 				err = s.deleteTask(ctx, tx, userID, id)
+				if errors.Is(err, ErrNotFound) && trashedWith(ctx, tx, userID, id, in.IDs) {
+					err = nil // went to the trash with its parent
+				}
 			case BulkRestore:
 				err = s.restoreTask(ctx, tx, userID, id)
+				if errors.Is(err, ErrNotFound) && restoredWith(ctx, tx, userID, id, in.IDs) {
+					err = nil // restored with its parent
+				}
 			default:
 				return errf(CodeInvalid, "unknown bulk op %q", in.Op)
 			}
@@ -792,4 +921,42 @@ func (s *Service) Bulk(ctx context.Context, userID int64, in BulkInput) error {
 		s.publish(userID, "tasks", "tags", "timers")
 	}
 	return err
+}
+
+// parentsFirst orders ids so that tasks whose parent is also listed come
+// last.
+func parentsFirst(ctx context.Context, q querier, userID int64, ids []int64) ([]int64, error) {
+	children, err := queryIDs(ctx, q, `SELECT id FROM tasks WHERE user_id = ?1 AND id IN (SELECT value FROM json_each(?2))
+		AND parent_id IN (SELECT value FROM json_each(?2))`, userID, idsJSON(ids))
+	if err != nil {
+		return nil, err
+	}
+	out := slices.Clone(ids)
+	slices.SortStableFunc(out, func(a, b int64) int {
+		return cmp.Compare(boolInt(slices.Contains(children, a)), boolInt(slices.Contains(children, b)))
+	})
+	return out, nil
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// trashedWith reports that a task is in the trash because one of ids, its
+// parent, was trashed.
+func trashedWith(ctx context.Context, q querier, userID, id int64, ids []int64) bool {
+	var with sql.NullInt64
+	err := q.QueryRowContext(ctx, "SELECT deleted_with FROM tasks WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL", id, userID).Scan(&with)
+	return err == nil && with.Valid && slices.Contains(ids, with.Int64)
+}
+
+// restoredWith reports that a live task's parent is one of ids, so restoring
+// the parent may have restored it.
+func restoredWith(ctx context.Context, q querier, userID, id int64, ids []int64) bool {
+	var parent sql.NullInt64
+	err := q.QueryRowContext(ctx, "SELECT parent_id FROM tasks WHERE id = ? AND user_id = ? AND deleted_at IS NULL", id, userID).Scan(&parent)
+	return err == nil && parent.Valid && slices.Contains(ids, parent.Int64)
 }

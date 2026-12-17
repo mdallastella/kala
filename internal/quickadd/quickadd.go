@@ -10,6 +10,12 @@
 // time today. "due:", "remind:" and "spent:" may appear once each. Every other
 // word is the title, which Parse requires and ParseEdit doesn't (an edit line
 // with only tokens keeps the task's title).
+//
+// Relations take task ids: "parent:12" makes the task a subtask of 12 (once;
+// "parent:none" unparents, in edit lines only), "blocks:12" and
+// "blockedby:12" link it to the tasks it blocks or that block it (repeatable,
+// comma lists allowed). In edit lines "-blocks:12" and "-blockedby:12" remove
+// a link. These keys are reserved: they are never read as tags.
 package quickadd
 
 import (
@@ -30,6 +36,64 @@ type Result struct {
 	DueDate  string     `json:"due_date,omitempty"`
 	RemindAt *time.Time `json:"remind_at,omitempty"`
 	Spent    *Interval  `json:"spent,omitempty"`
+	// ParentID makes the task a subtask; ParentClear (edit lines) unparents it.
+	ParentID    *int64 `json:"parent_id,omitempty"`
+	ParentClear bool   `json:"parent_clear,omitempty"`
+	// Blocks and BlockedBy add links; Unblocks and UnblockedBy (edit lines)
+	// remove them.
+	Blocks      []int64 `json:"blocks,omitempty"`
+	BlockedBy   []int64 `json:"blocked_by,omitempty"`
+	Unblocks    []int64 `json:"unblocks,omitempty"`
+	UnblockedBy []int64 `json:"unblocked_by,omitempty"`
+	// Refs maps the ids above to task titles; the parser leaves it empty
+	// for the caller to fill.
+	Refs map[int64]string `json:"refs,omitempty"`
+}
+
+// IDs returns every task id the line refers to.
+func (r Result) IDs() []int64 {
+	var out []int64
+	if r.ParentID != nil {
+		out = append(out, *r.ParentID)
+	}
+	for _, l := range [][]int64{r.Blocks, r.BlockedBy, r.Unblocks, r.UnblockedBy} {
+		out = append(out, l...)
+	}
+	return out
+}
+
+// Relation keys are reserved: quick-add and filters read them as relations,
+// never as tags.
+const (
+	KeyParent    = "parent"
+	KeyBlocks    = "blocks"
+	KeyBlockedBy = "blockedby"
+)
+
+// IsReserved reports whether a tag name uses a reserved relation key.
+func IsReserved(tag string) bool {
+	ns, _, _ := strings.Cut(strings.ToLower(tag), ":")
+	return ns == KeyParent || ns == KeyBlocks || ns == KeyBlockedBy
+}
+
+// ParseIDs parses a comma-separated list of task ids.
+func ParseIDs(key, v string) ([]int64, error) {
+	var out []int64
+	for _, p := range strings.Split(v, ",") {
+		p = strings.TrimPrefix(strings.TrimSpace(p), "#")
+		if p == "" {
+			continue
+		}
+		n, err := strconv.ParseInt(p, 10, 64)
+		if err != nil || n <= 0 {
+			return nil, fmt.Errorf("%s: %q is not a task id", key, p)
+		}
+		out = append(out, n)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("%s: needs a task id", key)
+	}
+	return out, nil
 }
 
 // Interval is time already spent on the task, logged as a time entry.
@@ -85,6 +149,9 @@ func parse(line string, now time.Time, cal dates.Calendar, priorities []string, 
 		if err != nil {
 			return err
 		}
+		if IsReserved(n) {
+			return fmt.Errorf("%s: %q is reserved for task relations", n, strings.SplitN(n, ":", 2)[0])
+		}
 		res.Tags = append(res.Tags, n)
 		return nil
 	}
@@ -129,6 +196,48 @@ func parse(line string, now time.Time, cal dates.Calendar, priorities []string, 
 				i++
 			}
 			res.RemindAt = &t
+		case strings.HasPrefix(lw, KeyParent+":"):
+			if err = once(KeyParent); err != nil {
+				break
+			}
+			v := lw[len(KeyParent)+1:]
+			if v == "none" {
+				if needTitle {
+					err = fmt.Errorf("parent:none only works when editing a task")
+				}
+				res.ParentClear = true
+				break
+			}
+			var ids []int64
+			if ids, err = ParseIDs(KeyParent, v); err == nil {
+				if len(ids) > 1 {
+					err = fmt.Errorf("parent: a task has only one parent")
+				} else {
+					res.ParentID = &ids[0]
+				}
+			}
+		case strings.HasPrefix(lw, KeyBlocks+":"), strings.HasPrefix(lw, KeyBlockedBy+":"),
+			strings.HasPrefix(lw, "-"+KeyBlocks+":"), strings.HasPrefix(lw, "-"+KeyBlockedBy+":"):
+			remove := lw[0] == '-'
+			key, v, _ := strings.Cut(strings.TrimPrefix(lw, "-"), ":")
+			if remove && needTitle {
+				err = fmt.Errorf("-%s: only works when editing a task", key)
+				break
+			}
+			var ids []int64
+			if ids, err = ParseIDs(key, v); err != nil {
+				break
+			}
+			switch {
+			case key == KeyBlocks && remove:
+				res.Unblocks = append(res.Unblocks, ids...)
+			case key == KeyBlocks:
+				res.Blocks = append(res.Blocks, ids...)
+			case remove:
+				res.UnblockedBy = append(res.UnblockedBy, ids...)
+			default:
+				res.BlockedBy = append(res.BlockedBy, ids...)
+			}
 		case strings.HasPrefix(lw, "spent:"):
 			if err = once("spent"); err != nil {
 				break

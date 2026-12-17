@@ -34,6 +34,11 @@ type ExportTask struct {
 	// importing a version 1 export.
 	ClosedAt *time.Time    `json:"closed_at,omitempty"`
 	Entries  []ExportEntry `json:"entries"`
+	// BlocksIDs are the ids of the tasks this one blocks, trash included;
+	// DeletedWith is the parent whose trashing trashed this task. Ids refer
+	// to the ids in the export.
+	BlocksIDs   []int64 `json:"blocks_ids,omitempty"`
+	DeletedWith *int64  `json:"deleted_with,omitempty"`
 }
 
 // ExportEntry is a time entry in an export.
@@ -85,13 +90,30 @@ func (s *Service) Export(ctx context.Context, userID int64) (*Export, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	blocks := map[int64][]int64{}
+	brows, err := s.db.QueryContext(ctx, `SELECT b.blocker_id, b.blocked_id FROM task_blocks b JOIN tasks x ON x.id = b.blocker_id
+		WHERE x.user_id = ? ORDER BY b.blocker_id, b.blocked_id`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer brows.Close()
+	for brows.Next() {
+		var from, to int64
+		if err := brows.Scan(&from, &to); err != nil {
+			return nil, err
+		}
+		blocks[from] = append(blocks[from], to)
+	}
+	if err := brows.Err(); err != nil {
+		return nil, err
+	}
 	ex.Tasks = make([]ExportTask, 0, len(tasks))
 	for _, t := range tasks {
 		e := entries[t.ID]
 		if e == nil {
 			e = []ExportEntry{}
 		}
-		ex.Tasks = append(ex.Tasks, ExportTask{Task: t, Entries: e})
+		ex.Tasks = append(ex.Tasks, ExportTask{Task: t, Entries: e, BlocksIDs: blocks[t.ID], DeletedWith: t.deletedWith})
 	}
 	return ex, nil
 }
@@ -119,6 +141,8 @@ func (s *Service) Import(ctx context.Context, userID int64, ex *Export) (*Import
 		return nil, errf(CodeInvalid, "unsupported export version %d", ex.Version)
 	}
 	res := &ImportResult{}
+	// newID maps export ids to the ids of the imported tasks.
+	newID := map[int64]int64{}
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		existing, err := s.rules(ctx, tx, userID)
 		if err != nil {
@@ -172,8 +196,14 @@ func (s *Service) Import(ctx context.Context, userID int64, ex *Export) (*Import
 				tsOrNil(t.EndedAt), tsOrNil(t.DeletedAt), ts(t.CreatedAt), ts(t.UpdatedAt)).Scan(&id); err != nil {
 				return err
 			}
+			if err := checkReserved(set); err != nil {
+				return err
+			}
 			if err := setTaskTags(ctx, tx, userID, id, set); err != nil {
 				return err
+			}
+			if t.ID != 0 {
+				newID[t.ID] = id
 			}
 			for _, e := range t.Entries {
 				if e.StoppedAt != nil && !e.StoppedAt.After(e.StartedAt) {
@@ -190,6 +220,9 @@ func (s *Service) Import(ctx context.Context, userID int64, ex *Export) (*Import
 			}
 			res.Tasks++
 		}
+		if err := importRelations(ctx, tx, ex.Tasks, newID); err != nil {
+			return err
+		}
 		return s.recomputeEnded(ctx, tx, userID, nil)
 	})
 	if err != nil {
@@ -197,4 +230,43 @@ func (s *Service) Import(ctx context.Context, userID int64, ex *Export) (*Import
 	}
 	s.publish(userID, "tasks", "tags", "timers", "namespaces")
 	return res, nil
+}
+
+// importRelations links imported tasks as the export did. Links to tasks
+// missing from the export are dropped, and so is a parent that is itself a
+// subtask, keeping subtasks one level deep.
+func importRelations(ctx context.Context, tx *sql.Tx, tasks []ExportTask, newID map[int64]int64) error {
+	isChild := map[int64]bool{}
+	for _, t := range tasks {
+		if t.ParentID != nil {
+			if _, ok := newID[*t.ParentID]; ok {
+				isChild[t.ID] = true
+			}
+		}
+	}
+	for _, t := range tasks {
+		id, ok := newID[t.ID]
+		if !ok {
+			continue
+		}
+		if t.ParentID != nil {
+			if p, ok := newID[*t.ParentID]; ok && !isChild[*t.ParentID] {
+				var with *int64
+				if t.DeletedWith != nil && *t.DeletedWith == *t.ParentID {
+					with = &p
+				}
+				if _, err := tx.ExecContext(ctx, "UPDATE tasks SET parent_id = ?, deleted_with = ? WHERE id = ?", p, with, id); err != nil {
+					return err
+				}
+			}
+		}
+		for _, b := range t.BlocksIDs {
+			if to, ok := newID[b]; ok && to != id {
+				if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO task_blocks (blocker_id, blocked_id) VALUES (?, ?)", id, to); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }

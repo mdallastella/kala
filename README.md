@@ -18,6 +18,13 @@ Go backend (single binary, SQLite) + React/Material UI frontend + MCP server.
 - **Due dates** are calendar days. **Reminders** are exact times; one left unacknowledged comes back
   once a day. Per-weekday **working hours** drive a
   morning briefing and an end-of-day wrap-up, which warns about running timers.
+- **Subtasks and blocks.** A task can have one parent, one level deep: a subtask can't have subtasks,
+  and a task with subtasks can't become one. A new subtask inherits its parent's `project:` tag unless it
+  names one. Closing a parent with open subtasks asks whether to close them too (MCP: `close_task` with
+  `cascade`), and closing the last open subtask offers to close the parent; nothing closes on its own.
+  Deleting a parent moves its subtasks to the trash with it, and restoring it brings them back.
+  A task can also *block* others (no cycles); while a blocker hasn't ended (and isn't in the trash) the
+  blocked task shows as blocked. That is information only: blocked tasks can still be timed and closed.
 - **Time tracking:** any number of timers can run at once (one per task). Ending a task stops its timer,
   and starting a timer on an ended task reopens it. Reports group by day, task, tag or any namespace.
 - **Live sync** over server-sent events. Deleted tasks go to the trash for 30 days. JSON export/import
@@ -78,7 +85,8 @@ result with **Settings → Import JSON**. Give both files in one run so the time
   project's own name and not its parents' ("Inbox" gives no project). Archived projects are included.
   - Labels that name a project become an extra `project:` tag. Other labels become plain tags.
   - Done tasks get `status:closed`. Priority maps 1 → low, 2 → medium, 3–5 → high.
-  - HTML descriptions become text. Repeats and task relations are written into the notes.
+  - HTML descriptions become text. Subtask and blocking relations between imported tasks become kala relations
+    (deeper subtask trees are flattened onto the topmost task). Repeats and other relations are written into the notes.
 - **Clockify** (detailed time entry CSV): entries are grouped by project and task (or description).
   - A group attaches to the Vikunja task with the same title and project. Otherwise it becomes a new closed task.
   - Client and tags are ignored.
@@ -95,6 +103,7 @@ Press `?` in the app for the full, context-aware list.
 | `/` | edit the filter |
 | `g h` `g t` `g p` `g c` `g m` `g x` `g ,` | go to Home, Tasks, project, Calendar, Time, Trash, Settings |
 | `j` `k` `Enter` `Esc` | move, open details, close |
+| `←` `→` | fold a parent's subtasks (or go from a subtask to its parent), unfold |
 | `x` `w` `D` `c` | close/reopen, pending, delegated, cancel |
 | `1`–`3` `0` | priority, clear priority (back to the due-date priority) |
 | `s` `d` `r` `t` `p` `e` `Del` | timer, due, reminder, tags, project, edit title, delete |
@@ -114,16 +123,20 @@ Write report #client:acme @kala !high due:fri remind:thu 9:00
 `spent:<duration> [HH:MM]` logs time already spent on the new task (`45m`, `2h`, `1h30m`, up to 24h), ending now
 or starting at `HH:MM` today: `Call with Bob @acme spent:45m 14:00`. It can't be combined with starting a timer.
 `due:`, `remind:` and `spent:` may each appear once. Tags are checked against the namespaces while you type.
+Relations take task ids (shown as `#12` in the details and on hover): `parent:12` makes the task a subtask of 12,
+`blocks:12` and `blockedby:12` link it (repeatable, comma lists allowed: `blocks:12,15`). `parent`, `blocks` and
+`blockedby` are reserved, so they can't be used as tags.
 Dates: `today`, `tomorrow`, `yesterday`, `mon`…`sun` (today or the next one), `+3d`, `+2w`, `nwd` (next working day),
 `YYYY-MM-DD`. Reminders are not checked against the clock: `remind:today 8:00` at 10:00 fires right away.
 
 In quick add, `Enter` adds the task and `Shift+Enter` adds it and starts a timer (`Q` opens quick add in timer
 mode). `Tab` completes `#tags` (including unused namespace values such as `#status:delegated`), `@projects` and
-`!priorities`.
+`!priorities`. After `parent:`, `blocks:` or `blockedby:`, typing words searches open tasks by title and `Tab`
+inserts the id (the extension does the same).
 
 Editing a task's title speaks the same syntax: `Fix login #bug !high due:fri` renames the task to "Fix login",
 adds the tags and sets the due date. Tags are only added; remove them from the tag list. `spent:1h 9:00` logs
-time on the task. A line with only tokens (`spent:45m`, `#bug due:fri`) keeps the title; the same goes for the
+time on the task. `parent:none` makes it top-level, and `-blocks:12` / `-blockedby:12` remove a link. A line with only tokens (`spent:45m`, `#bug due:fri`) keeps the title; the same goes for the
 `quick` field of `PATCH /tasks/{id}` and MCP `update_task`.
 
 ### Filter language
@@ -138,6 +151,9 @@ status:pending          tasks with that status        -status:closed,cancelled  
 timer:running           a timer is running            remind:pending  reminder not acknowledged yet
 due:today|tomorrow|overdue|week|none|any   due:<=fri   due:2026-11-01
 remind:today|due        ended:today|week|>=2026-10-01 (when the task got a terminal value)
+parent:12|none          subtasks of 12, or top-level  subtasks:open|any  has open (or any) subtasks
+blocks:12               tasks blocking 12             blockedby:12    tasks that 12 blocks
+blocked:yes             a blocker hasn't ended        -blocked:yes    nothing in the way
 sort:priority,due,-created   (a namespace name sorts by its value order; also ended, tracked, activity)
 ```
 
@@ -147,6 +163,10 @@ defaults). The task list, sidebar, calendar and extension use it as their defaul
 terminal values when you change them in Settings. Clicking a tag in a namespace with terminal values
 (`status:…`) shows exactly that tag; other tags show their open tasks. `is:…`, `closed:` and `sort:closed`
 are rejected with a hint (`closed:` is now `ended:`).
+
+The task list nests matching subtasks under their parent (a subtask whose parent doesn't match stays at the
+top with a `↳ Parent` hint) and shows a parent's subtasks as done/total. Drag tasks onto a row to make them
+its subtasks, or onto the "top level" strip that appears while dragging to unparent them.
 
 ## MCP
 
@@ -167,7 +187,7 @@ Tokens also work as bearer tokens on the REST API.
 ## Chrome extension
 
 `extension/` adds a toolbar popup for quick add: press `Alt+K` (or click the kala icon), type a
-task in the usual quick-add syntax (with preview and `#`/`@` completion), then `Enter` to add it or
+task in the usual quick-add syntax (with preview, `#`/`@` completion and task search after `parent:` / `blocks:`), then `Enter` to add it or
 `Shift+Enter` to add it and start a timer on it. `Esc` cancels.
 
 1. `make ext`, then load `extension/dist` unpacked from `chrome://extensions` (Developer mode).
@@ -182,8 +202,10 @@ Releasing to the Chrome Web Store: [docs/chrome-web-store.md](docs/chrome-web-st
 ## REST API
 
 JSON under `/api/v1`. `POST /tasks` and `PATCH /tasks/{id}` take a `quick` line alongside the explicit fields
-(explicit fields win); clear `due_date` / `remind_at` with `null` (other fields reject it). `POST /tasks/bulk` ops: `add_tags`,
-`remove_tags`, `set_due`, `set_remind`, `close`, `reopen`, `delete`, `restore`. `GET /filters/open` returns
+(explicit fields win); clear `due_date` / `remind_at` with `null` (other fields reject it). Relations: `parent_id`
+(`null` unparents on `PATCH`), `blocks` / `blocked_by` on create, `add_blocks`, `remove_blocks`, `add_blocked_by`,
+`remove_blocked_by` on `PATCH`, and `close_cascade` with `closed: true`. `POST /tasks/bulk` ops: `add_tags`,
+`remove_tags`, `set_due`, `set_remind`, `close` (with `cascade`), `reopen`, `delete`, `restore`. `GET /filters/open` returns
 `{"query": "…"}`, the filter for open tasks. Errors are `{"error": {"code", "message", "details?"}}`. Authenticate with
 `Authorization: Bearer <access JWT | personal access token>`. Access JWTs last 15 minutes and are
 renewed with `POST /auth/refresh`, using the HttpOnly refresh cookie (rotated on every use; reusing

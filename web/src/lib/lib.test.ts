@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { Tag } from '../api/types';
 import { ago, clock, dateOf, dueLabel, duration, fullDateTime, isoDate, isOverdue, monthGrid, parseClock, setZone, startOfDay, timeLabel, todayDate } from './format';
 import { buildTree, chipTags, projectFromQuery, tagColor, tagQuery, withNamespaceValues } from './tags';
-import { completeToken, currentToken, spentExpr, suggestions } from './quickadd';
+import { completeRelation, completeToken, currentRelation, currentToken, relationQuery, spentExpr, suggestions } from './quickadd';
 import { hourRange, segments } from './timeline';
 
 const tag = (name: string, open = 1, color: string | null = null): Tag => ({ id: 0, name, color, pinned: false, position: 0, open, total: open });
@@ -196,5 +196,25 @@ describe('quickadd', () => {
     expect(spentExpr('spent:45m')).toBe('45m');
     expect(spentExpr('SPENT: 2h')).toBe('2h');
     expect(spentExpr('')).toBe('');
+  });
+});
+
+describe('relation tokens', () => {
+  it('finds the id being typed', () => {
+    expect(currentRelation('Write intro parent:rel')).toEqual({ key: 'parent', partial: 'rel' });
+    expect(currentRelation('x blocks:12,fo')).toEqual({ key: 'blocks', partial: 'fo' });
+    expect(currentRelation('x -blockedby:')).toEqual({ key: 'blockedby', partial: '' });
+    expect(currentRelation('x parent:12 more')).toBeNull();
+    expect(currentRelation('x #parent:1')).toBeNull();
+  });
+  it('searches by title, top-level only for a parent', () => {
+    expect(relationQuery({ key: 'parent', partial: 'rel' }, '-status:closed')).toBe('"rel" parent:none -status:closed sort:-activity');
+    expect(relationQuery({ key: 'blocks', partial: '' }, '')).toBe('sort:-activity');
+    expect(relationQuery({ key: 'blocks', partial: '12' }, '')).toBeNull();
+    expect(relationQuery({ key: 'parent', partial: 'none' }, '')).toBeNull();
+  });
+  it('completes the id', () => {
+    expect(completeRelation('Write parent:rel', 42)).toBe('Write parent:42 ');
+    expect(completeRelation('x blocks:12,fo', 7)).toBe('x blocks:12,7 ');
   });
 });

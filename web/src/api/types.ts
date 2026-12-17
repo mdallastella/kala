@@ -29,6 +29,23 @@ export interface Task {
   /** Priority value; derived from the due date when there is no priority tag. */
   priority?: string;
   priority_derived?: boolean;
+  /** Parent task id; `parent` describes it unless it is in the trash. */
+  parent_id: number | null;
+  parent?: TaskRef;
+  /** Tasks this one blocks, and those blocking it (trashed ones left out). */
+  blocks: TaskRef[];
+  blocked_by: TaskRef[];
+  /** A blocker has not ended. */
+  blocked: boolean;
+  subtasks: { open: number; total: number };
+  /** Stopped tracked time of the subtasks. */
+  subtasks_tracked_seconds: number;
+}
+
+export interface TaskRef {
+  id: number;
+  title: string;
+  ended: boolean;
 }
 
 export interface Tag {
@@ -86,6 +103,15 @@ export interface QuickParse {
   remind_at?: string;
   /** Time already spent, logged as a completed time entry. */
   spent?: { started_at: string; stopped_at: string };
+  parent_id?: number;
+  /** parent:none, in an edit line. */
+  parent_clear?: boolean;
+  blocks?: number[];
+  blocked_by?: number[];
+  unblocks?: number[];
+  unblocked_by?: number[];
+  /** Titles of the tasks the ids above refer to. */
+  refs?: Record<string, string>;
 }
 
 export interface WorkingDay {

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { TargetedEvent } from 'preact';
 import { errorMessage, get, post, send } from '../lib/api';
 import { dateTimeLabel, dueLabel, duration, timeLabel } from '../lib/format';
-import { completeToken, currentToken, searchQuery, suggestions as suggest, tagColor } from '../lib/quickadd';
+import { completeRelation, completeToken, currentRelation, currentToken, relationQuery, searchQuery, suggestions as suggest, tagColor } from '../lib/quickadd';
 import type { Namespace, QuickParse, Tag, Task, TimeEntry } from '../lib/types';
 
 interface Props {
@@ -13,6 +13,16 @@ interface Props {
 }
 
 /** Open tasks most recently created or timed. */
+
+/** Port of relationLabels in web/src/components/QuickPreview.tsx. */
+function relationLabels(p: QuickParse): string[] {
+  const title = (id: number) => `#${id} ${p.refs?.[id] ?? ''}`.trim();
+  return [
+    ...(p.parent_id != null ? [`↳ subtask of ${title(p.parent_id)}`] : []),
+    ...(p.blocks ?? []).map((id) => `blocks ${title(id)}`),
+    ...(p.blocked_by ?? []).map((id) => `blocked by ${title(id)}`),
+  ];
+}
 
 /** Keep in step with TIMER_SPENT_ERROR in web/src/components/QuickPreview.tsx. */
 const timerSpentError = 'spent: logs time already spent and can’t be combined with a timer';
@@ -56,7 +66,7 @@ export function QuickAdd({ tags, setupError, onDone }: Props) {
   const parseError = !empty && parsed.text === text ? (parsed.error ?? '') : '';
   // Shift+Enter starts a timer, which can't take spent:; say so before it is pressed.
   const spentError = shift && pick < 0 && preview?.spent && parsed.text === text ? timerSpentError : '';
-  const error = setupError || submitError || parseError || spentError;
+
 
   // Search by the parsed title so tag, due and remind tokens don't narrow the matches.
   const query = !empty && !setupError && preview && openQuery !== undefined ? searchQuery(preview.title, openQuery) : null;
@@ -92,10 +102,32 @@ export function QuickAdd({ tags, setupError, onDone }: Props) {
   useEffect(() => setPick(-1), [found]);
 
   const token = currentToken(text);
-  const suggestions = useMemo(() => suggest(token, tags.map((t) => t.name), nss), [token, tags, nss]);
+  const tagSuggestions = useMemo(() => suggest(token, tags.map((t) => t.name), nss), [token, tags, nss]);
+  // After parent:, blocks: or blockedby:, open tasks matching the typed words.
+  const relation = currentRelation(text);
+  const linkQuery = relation && openQuery !== undefined && !setupError ? relationQuery(relation, openQuery) : null;
+  const [linkable, setLinkable] = useState<{ q: string; tasks: Task[] }>({ q: '', tasks: [] });
+  useEffect(() => {
+    if (!linkQuery) return;
+    const t = setTimeout(() => {
+      get<Task[]>(`/tasks?limit=8&q=${encodeURIComponent(linkQuery)}`)
+        .then((tasks) => setLinkable({ q: linkQuery, tasks }))
+        .catch(() => setLinkable({ q: linkQuery, tasks: [] }));
+    }, 150);
+    return () => clearTimeout(t);
+  }, [linkQuery]);
+  const suggestions: { key: string; label: string; apply: () => string }[] = relation
+    ? linkQuery
+      ? linkable.tasks.map((t) => ({ key: `task-${t.id}`, label: `#${t.id} ${t.title}`, apply: () => completeRelation(text, t.id) }))
+      : []
+    : tagSuggestions.map((v) => ({ key: v, label: `${token?.prefix ?? ''}${v}`, apply: () => completeToken(text, v) }));
 
-  const complete = (value: string) => {
-    setText(completeToken(text, value));
+  // While words after parent:/blocks: search for a task, the line can't parse yet: don't flag it.
+  const searching = linkQuery != null;
+  const error = setupError || submitError || (searching ? '' : parseError) || spentError;
+
+  const complete = (s: { apply: () => string }) => {
+    setText(s.apply());
     setSel(0);
   };
 
@@ -226,7 +258,7 @@ export function QuickAdd({ tags, setupError, onDone }: Props) {
         <ul id="suggestions" class="list suggestions" role="listbox" aria-label="Suggestions">
           {suggestions.map((s, i) => (
             <li
-              key={s}
+              key={s.key}
               id={`suggestion-${i}`}
               role="option"
               aria-selected={i === sel}
@@ -236,10 +268,7 @@ export function QuickAdd({ tags, setupError, onDone }: Props) {
                 complete(s);
               }}
             >
-              <span class="label">
-                {token?.prefix}
-                {s}
-              </span>
+              <span class="label">{s.label}</span>
             </li>
           ))}
         </ul>
@@ -251,6 +280,8 @@ export function QuickAdd({ tags, setupError, onDone }: Props) {
           <span class="caption">
             Enter opens “{rows[pick].title}” in kala · Shift+Enter {running.has(rows[pick].id) ? 'stops' : 'starts'} its timer · ↑ back to adding
           </span>
+        ) : searching ? (
+          <span class="caption">{suggestions.length ? '↑↓ pick a task · Tab inserts its id' : 'No matching open task · type its id'}</span>
         ) : preview ? (
           <>
             <strong>{preview.title}</strong>
@@ -270,6 +301,11 @@ export function QuickAdd({ tags, setupError, onDone }: Props) {
                 {timeLabel(preview.spent.started_at)}–{timeLabel(preview.spent.stopped_at)}
               </span>
             )}
+            {relationLabels(preview).map((l) => (
+              <span key={l} class="chip plain">
+                {l}
+              </span>
+            ))}
           </>
         ) : (
           <span class="caption">#tag · @project · !high/!1 · due:fri · remind:thu 9:00 · spent:1h30m 9:00 · Tab completes · Enter adds · Shift+Enter adds and starts a timer</span>
