@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"kala/internal/service"
+	"kala/internal/tags"
 )
 
 func ids(refs []service.TaskRef) []int64 {
@@ -219,8 +220,17 @@ func TestBlocks(t *testing.T) {
 	if _, err := s.CreateTask(ctx, uid, service.TaskInput{Quick: "x #blocks:1"}); !service.IsCode(err, service.CodeInvalid) {
 		t.Errorf("reserved tag: want invalid, got %v", err)
 	}
-	if _, err := s.UpdateTask(ctx, uid, a.ID, service.TaskPatch{AddTags: []string{"parent"}}); !service.IsCode(err, service.CodeInvalid) {
+	if _, err := s.UpdateTask(ctx, uid, a.ID, service.TaskPatch{AddTags: []string{"blocked:waiting"}}); !service.IsCode(err, service.CodeInvalid) {
 		t.Errorf("reserved tag: want invalid, got %v", err)
+	}
+	if _, err := s.UpdateTask(ctx, uid, a.ID, service.TaskPatch{AddTags: []string{"parent"}}); err != nil {
+		t.Errorf("a bare tag named parent is fine: %v", err)
+	}
+	if _, err := s.RenameTag(ctx, uid, service.RenameInput{From: "parent", To: "blocks:x", Confirm: true}); !service.IsCode(err, service.CodeInvalid) {
+		t.Errorf("rename into a reserved key: want invalid, got %v", err)
+	}
+	if _, err := s.CreateNamespace(ctx, uid, tags.Namespace{Name: "subtasks"}); !service.IsCode(err, service.CodeInvalid) {
+		t.Errorf("reserved namespace: want invalid, got %v", err)
 	}
 
 	blocked := func() []string {
@@ -309,6 +319,36 @@ func TestRelationsExportImport(t *testing.T) {
 	}
 	if restored.Subtasks.Total != 1 || !restored.Blocked {
 		t.Errorf("imported relations lost: %+v", restored)
+	}
+	for _, x := range trash {
+		if x.Title == "C" && (x.DeletedWith == nil || *x.DeletedWith != np) {
+			t.Errorf("C should be marked as trashed with P: %+v", x.DeletedWith)
+		}
+	}
+}
+
+func TestImportRenamesReservedTags(t *testing.T) {
+	s, _ := newService(t)
+	ctx := context.Background()
+	uid := register(t, s, "a@example.com")
+	ex := &service.Export{
+		Version:    service.ExportVersion,
+		Namespaces: []tags.Namespace{{Name: "blocked"}},
+		Tags:       []service.Tag{{Name: "parent:home"}},
+		Tasks: []service.ExportTask{{
+			Task:    service.Task{Title: "Old", Tags: []string{"parent:home", "blocked:waiting", "blocks"}, CreatedAt: start, UpdatedAt: start},
+			Entries: []service.ExportEntry{},
+		}},
+	}
+	if _, err := s.Import(ctx, uid, ex); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.Tasks(ctx, uid, service.ListOptions{Query: "parent-tag:home"})
+	if err != nil || len(list) != 1 {
+		t.Fatalf("renamed tag: %v %v", err, list)
+	}
+	if want := []string{"blocked-tag:waiting", "blocks", "parent-tag:home"}; !slices.Equal(list[0].Tags, want) {
+		t.Errorf("tags = %v, want %v", list[0].Tags, want)
 	}
 }
 

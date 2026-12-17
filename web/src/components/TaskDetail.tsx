@@ -139,7 +139,8 @@ export function TaskDetail({ id, focusTitle, onClose, onOpen }: Props) {
           exclusive
           value={status}
           onChange={(_, v: string | null) => {
-            if (v && v === closing && task.subtasks.open > 0) void flows.close([task]);
+            // An open parent asks about its subtasks; an ended one (cancelled) just changes status.
+            if (v && v === closing && !task.ended_at && task.subtasks.open > 0) void flows.close([task]);
             else if (v) save({ id, add_tags: [`status:${v}`] });
           }}
         >

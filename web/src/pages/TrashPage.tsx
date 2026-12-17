@@ -22,7 +22,12 @@ export function TrashPage() {
   const doRestore = () => current && restore.mutate(current.id, { onSuccess: () => ui.notify(`Restored “${current.title}”`), onError: fail });
   const doPurge = async () => {
     if (!current) return;
-    if (await ui.confirm({ title: `Delete “${current.title}” forever?`, message: 'Its time entries are deleted too.', confirmLabel: 'Delete forever' }))
+    // Subtasks that went to the trash with this task go with it.
+    const subtasks = tasks.filter((t) => t.deleted_with === current.id);
+    const message = subtasks.length
+      ? `Its ${subtasks.length} subtask${subtasks.length === 1 ? '' : 's'} in the trash (${subtasks.map((t) => `“${t.title}”`).join(', ')}) and all their time entries are deleted too.`
+      : 'Its time entries are deleted too.';
+    if (await ui.confirm({ title: `Delete “${current.title}” forever?`, message, confirmLabel: 'Delete forever' }))
       purge.mutate(current.id, { onError: fail });
   };
 
