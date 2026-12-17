@@ -118,3 +118,31 @@ func TestParseEdit(t *testing.T) {
 		t.Error("Parse without a title: want error")
 	}
 }
+
+func TestParseRelations(t *testing.T) {
+	cal := dates.Calendar{Loc: time.UTC}
+	now := time.Date(2026, 10, 21, 10, 0, 0, 0, time.UTC)
+	r, err := Parse("Write intro parent:12 blocks:3,4 blockedby:#5 blocks:6", now, cal, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Title != "Write intro" || r.ParentID == nil || *r.ParentID != 12 ||
+		!slices.Equal(r.Blocks, []int64{3, 4, 6}) || !slices.Equal(r.BlockedBy, []int64{5}) || len(r.Tags) != 0 {
+		t.Errorf("got %+v", r)
+	}
+	e, err := ParseEdit("parent:none -blocks:3 -blockedby:5,7", now, cal, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !e.ParentClear || e.ParentID != nil || !slices.Equal(e.Unblocks, []int64{3}) || !slices.Equal(e.UnblockedBy, []int64{5, 7}) {
+		t.Errorf("edit got %+v", e)
+	}
+	for _, bad := range []string{
+		"x parent:1 parent:2", "x parent:1,2", "x parent:abc", "x parent:none", "x blocks:", "x blocks:0",
+		"x -blocks:3", "x #parent:4", "x #blocks", "x #blockedby:2",
+	} {
+		if _, err := Parse(bad, now, cal, nil); err == nil {
+			t.Errorf("%q: want error", bad)
+		}
+	}
+}

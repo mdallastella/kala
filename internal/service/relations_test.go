@@ -1,0 +1,315 @@
+package service_test
+
+import (
+	"context"
+	"slices"
+	"strconv"
+	"testing"
+	"time"
+
+	"kala/internal/service"
+)
+
+func ids(refs []service.TaskRef) []int64 {
+	out := []int64{}
+	for _, r := range refs {
+		out = append(out, r.ID)
+	}
+	return out
+}
+
+func get(t *testing.T, s *service.Service, uid, id int64) *service.Task {
+	t.Helper()
+	task, err := s.Task(context.Background(), uid, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return task
+}
+
+func TestSubtasks(t *testing.T) {
+	s, c := newService(t)
+	ctx := context.Background()
+	uid := register(t, s, "a@example.com")
+	parent := mustCreate(t, s, uid, service.TaskInput{Quick: "Release @kala"})
+	child := mustCreate(t, s, uid, service.TaskInput{Quick: "Write notes parent:" + itoa(parent.ID)})
+	if child.ParentID == nil || *child.ParentID != parent.ID || child.Parent == nil || child.Parent.Title != "Release" {
+		t.Fatalf("child = %+v", child)
+	}
+	if !slices.Contains(child.Tags, "project:kala") {
+		t.Errorf("subtask should inherit the project, got %v", child.Tags)
+	}
+	own := mustCreate(t, s, uid, service.TaskInput{Quick: "Other @web parent:" + itoa(parent.ID)})
+	if slices.Contains(own.Tags, "project:kala") {
+		t.Errorf("a subtask naming a project keeps its own, got %v", own.Tags)
+	}
+
+	// One level only, in both directions.
+	if _, err := s.CreateTask(ctx, uid, service.TaskInput{Quick: "deep parent:" + itoa(child.ID)}); !service.IsCode(err, service.CodeInvalid) {
+		t.Errorf("subtask of a subtask: want invalid, got %v", err)
+	}
+	top := mustCreate(t, s, uid, service.TaskInput{Title: "Top"})
+	if _, err := s.UpdateTask(ctx, uid, parent.ID, service.TaskPatch{ParentID: service.Some(top.ID)}); !service.IsCode(err, service.CodeInvalid) {
+		t.Errorf("parent becoming a subtask: want invalid, got %v", err)
+	}
+	if _, err := s.UpdateTask(ctx, uid, top.ID, service.TaskPatch{ParentID: service.Some(top.ID)}); !service.IsCode(err, service.CodeInvalid) {
+		t.Errorf("own parent: want invalid, got %v", err)
+	}
+	other := register(t, s, "b@example.com")
+	foreign := mustCreate(t, s, other, service.TaskInput{Title: "Theirs"})
+	if _, err := s.UpdateTask(ctx, uid, top.ID, service.TaskPatch{ParentID: service.Some(foreign.ID)}); !service.IsCode(err, service.CodeInvalid) {
+		t.Errorf("foreign parent: want invalid, got %v", err)
+	}
+
+	// Counts and time rollup.
+	if _, err := s.UpdateTask(ctx, uid, child.ID, service.TaskPatch{Quick: "spent:30m"}); err != nil {
+		t.Fatal(err)
+	}
+	p := get(t, s, uid, parent.ID)
+	if p.Subtasks != (service.SubtaskCount{Open: 2, Total: 2}) || p.SubtasksTrackedSeconds != 1800 {
+		t.Errorf("parent counts = %+v, %d", p.Subtasks, p.SubtasksTrackedSeconds)
+	}
+
+	// Unparent with an edit line, then re-parent.
+	if u, err := s.UpdateTask(ctx, uid, own.ID, service.TaskPatch{Quick: "parent:none"}); err != nil || u.ParentID != nil {
+		t.Fatalf("unparent: %v %+v", err, u)
+	}
+	if _, err := s.UpdateTask(ctx, uid, own.ID, service.TaskPatch{ParentID: service.Some(parent.ID)}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Plain close leaves subtasks open; cascade closes them.
+	if _, err := s.UpdateTask(ctx, uid, parent.ID, service.TaskPatch{Closed: service.Some(true)}); err != nil {
+		t.Fatal(err)
+	}
+	if p := get(t, s, uid, parent.ID); p.EndedAt == nil || p.Subtasks.Open != 2 {
+		t.Errorf("plain close: %+v", p.Subtasks)
+	}
+	if _, err := s.UpdateTask(ctx, uid, parent.ID, service.TaskPatch{Closed: service.Some(false)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.StartTimer(ctx, uid, child.ID); err != nil {
+		t.Fatal(err)
+	}
+	c.advance(time.Minute)
+	if _, err := s.UpdateTask(ctx, uid, parent.ID, service.TaskPatch{Closed: service.Some(true), CloseCascade: true}); err != nil {
+		t.Fatal(err)
+	}
+	if ch := get(t, s, uid, child.ID); ch.EndedAt == nil || ch.RunningSince != nil {
+		t.Errorf("cascade close: child %+v", ch)
+	}
+	if p := get(t, s, uid, parent.ID); p.Subtasks.Open != 0 {
+		t.Errorf("cascade close: %+v", p.Subtasks)
+	}
+	// Reopening the parent leaves the subtasks closed.
+	if _, err := s.UpdateTask(ctx, uid, parent.ID, service.TaskPatch{Closed: service.Some(false)}); err != nil {
+		t.Fatal(err)
+	}
+	if ch := get(t, s, uid, child.ID); ch.EndedAt == nil {
+		t.Error("reopening a parent must not reopen subtasks")
+	}
+
+	// Filters.
+	for q, want := range map[string][]string{
+		"parent:" + itoa(parent.ID): {"Other", "Write notes"},
+		"parent:none":               {"Release", "Top"},
+		"subtasks:any":              {"Release"},
+		"subtasks:open":             {},
+	} {
+		got, err := s.Tasks(ctx, uid, service.ListOptions{Query: q})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(titles(got), want) {
+			t.Errorf("%s = %v, want %v", q, titles(got), want)
+		}
+	}
+}
+
+func TestSubtaskTrash(t *testing.T) {
+	s, _ := newService(t)
+	ctx := context.Background()
+	uid := register(t, s, "a@example.com")
+	parent := mustCreate(t, s, uid, service.TaskInput{Title: "P"})
+	a := mustCreate(t, s, uid, service.TaskInput{Title: "A", ParentID: &parent.ID})
+	b := mustCreate(t, s, uid, service.TaskInput{Title: "B", ParentID: &parent.ID})
+
+	// B went to the trash on its own: restoring the parent leaves it there.
+	if err := s.DeleteTask(ctx, uid, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteTask(ctx, uid, parent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Task(ctx, uid, a.ID); err == nil {
+		t.Error("subtask should go to the trash with its parent")
+	}
+	if _, err := s.RestoreTask(ctx, uid, parent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Task(ctx, uid, a.ID); err != nil {
+		t.Errorf("subtask should come back with its parent: %v", err)
+	}
+	if _, err := s.Task(ctx, uid, b.ID); err == nil {
+		t.Error("a subtask trashed on its own stays in the trash")
+	}
+	// A trashed subtask still counts for the one-level rule.
+	top := mustCreate(t, s, uid, service.TaskInput{Title: "Top"})
+	if _, err := s.UpdateTask(ctx, uid, parent.ID, service.TaskPatch{ParentID: service.Some(top.ID)}); !service.IsCode(err, service.CodeInvalid) {
+		t.Errorf("want invalid, got %v", err)
+	}
+
+	// Purging the parent purges the subtasks trashed with it.
+	if err := s.DeleteTask(ctx, uid, parent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PurgeTask(ctx, uid, parent.ID); err != nil {
+		t.Fatal(err)
+	}
+	trash, err := s.Tasks(ctx, uid, service.ListOptions{Deleted: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(titles(trash), []string{"B"}) {
+		t.Errorf("trash = %v", titles(trash))
+	}
+	if bt, _ := s.RestoreTask(ctx, uid, b.ID); bt == nil || bt.ParentID != nil {
+		t.Errorf("orphan should be top-level, got %+v", bt)
+	}
+
+	// Bulk delete and restore with parent and child both selected.
+	p2 := mustCreate(t, s, uid, service.TaskInput{Title: "P2"})
+	c2 := mustCreate(t, s, uid, service.TaskInput{Title: "C2", ParentID: &p2.ID})
+	for _, op := range []string{service.BulkDelete, service.BulkRestore} {
+		if err := s.Bulk(ctx, uid, service.BulkInput{IDs: []int64{c2.ID, p2.ID}, Op: op}); err != nil {
+			t.Fatalf("%s: %v", op, err)
+		}
+	}
+	if err := s.DeleteTask(ctx, uid, p2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RestoreTask(ctx, uid, p2.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Task(ctx, uid, c2.ID); err != nil {
+		t.Errorf("bulk delete should trash the child with its parent: %v", err)
+	}
+}
+
+func TestBlocks(t *testing.T) {
+	s, _ := newService(t)
+	ctx := context.Background()
+	uid := register(t, s, "a@example.com")
+	a := mustCreate(t, s, uid, service.TaskInput{Title: "A"})
+	b := mustCreate(t, s, uid, service.TaskInput{Title: "B"})
+	c := mustCreate(t, s, uid, service.TaskInput{Quick: "C blockedby:" + itoa(b.ID) + " blocks:" + itoa(a.ID)})
+	if !slices.Equal(ids(c.BlockedBy), []int64{b.ID}) || !slices.Equal(ids(c.Blocks), []int64{a.ID}) || !c.Blocked {
+		t.Fatalf("c = %+v", c)
+	}
+	if at := get(t, s, uid, a.ID); !at.Blocked || !slices.Equal(ids(at.BlockedBy), []int64{c.ID}) {
+		t.Errorf("a = %+v", at)
+	}
+	// a -> b would close the cycle b -> c -> a.
+	if _, err := s.UpdateTask(ctx, uid, a.ID, service.TaskPatch{AddBlocks: []int64{b.ID}}); !service.IsCode(err, service.CodeInvalid) {
+		t.Errorf("cycle: want invalid, got %v", err)
+	}
+	if _, err := s.UpdateTask(ctx, uid, a.ID, service.TaskPatch{AddBlocks: []int64{a.ID}}); !service.IsCode(err, service.CodeInvalid) {
+		t.Errorf("self: want invalid, got %v", err)
+	}
+	if _, err := s.CreateTask(ctx, uid, service.TaskInput{Quick: "x #blocks:1"}); !service.IsCode(err, service.CodeInvalid) {
+		t.Errorf("reserved tag: want invalid, got %v", err)
+	}
+	if _, err := s.UpdateTask(ctx, uid, a.ID, service.TaskPatch{AddTags: []string{"parent"}}); !service.IsCode(err, service.CodeInvalid) {
+		t.Errorf("reserved tag: want invalid, got %v", err)
+	}
+
+	blocked := func() []string {
+		got, err := s.Tasks(ctx, uid, service.ListOptions{Query: "blocked:yes"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return titles(got)
+	}
+	if got := blocked(); !slices.Equal(got, []string{"A", "C"}) {
+		t.Errorf("blocked = %v", got)
+	}
+	// An ended or trashed blocker no longer blocks.
+	if _, err := s.UpdateTask(ctx, uid, b.ID, service.TaskPatch{Closed: service.Some(true)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteTask(ctx, uid, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := blocked(); len(got) != 0 {
+		t.Errorf("blocked = %v", got)
+	}
+	if at := get(t, s, uid, a.ID); at.Blocked || len(at.BlockedBy) != 0 {
+		t.Errorf("trashed blocker hidden: %+v", at)
+	}
+	if _, err := s.RestoreTask(ctx, uid, c.ID); err != nil {
+		t.Fatal(err)
+	}
+	for q, want := range map[string][]string{
+		"blocks:" + itoa(a.ID):    {"C"},
+		"blockedby:" + itoa(b.ID): {"C"},
+		"-blocked:yes":            {"B", "C"},
+	} {
+		got, err := s.Tasks(ctx, uid, service.ListOptions{Query: q})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(titles(got), want) {
+			t.Errorf("%s = %v, want %v", q, titles(got), want)
+		}
+	}
+	// Remove links with an edit line.
+	u, err := s.UpdateTask(ctx, uid, c.ID, service.TaskPatch{Quick: "-blocks:" + itoa(a.ID) + " -blockedby:" + itoa(b.ID)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(u.Blocks) != 0 || len(u.BlockedBy) != 0 {
+		t.Errorf("after unlink: %+v", u)
+	}
+}
+
+func TestRelationsExportImport(t *testing.T) {
+	s, _ := newService(t)
+	ctx := context.Background()
+	uid := register(t, s, "a@example.com")
+	p := mustCreate(t, s, uid, service.TaskInput{Title: "P"})
+	mustCreate(t, s, uid, service.TaskInput{Title: "C", ParentID: &p.ID})
+	mustCreate(t, s, uid, service.TaskInput{Title: "B", Blocks: []int64{p.ID}})
+	if err := s.DeleteTask(ctx, uid, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	ex, err := s.Export(ctx, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := register(t, s, "b@example.com")
+	if _, err := s.Import(ctx, other, ex); err != nil {
+		t.Fatal(err)
+	}
+	trash, err := s.Tasks(ctx, other, service.ListOptions{Deleted: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(titles(trash), []string{"C", "P"}) {
+		t.Fatalf("trash = %v", titles(trash))
+	}
+	var np int64
+	for _, x := range trash {
+		if x.Title == "P" {
+			np = x.ID
+		}
+	}
+	restored, err := s.RestoreTask(ctx, other, np)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.Subtasks.Total != 1 || !restored.Blocked {
+		t.Errorf("imported relations lost: %+v", restored)
+	}
+}
+
+func itoa(n int64) string { return strconv.FormatInt(n, 10) }

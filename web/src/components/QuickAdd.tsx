@@ -2,8 +2,8 @@ import { Box, Dialog, DialogContent, List, ListItemButton, TextField, Typography
 import TimerIcon from '@mui/icons-material/Timer';
 import { useId, useMemo, useState } from 'react';
 import { errorMessage } from '../api/client';
-import { useActions, useNamespaces, useTags } from '../api/hooks';
-import { completeToken, currentToken, suggestions as suggest } from '../lib/quickadd';
+import { useActions, useNamespaces, useOpenQuery, useTags, useTasks } from '../api/hooks';
+import { completeRelation, completeToken, currentRelation, currentToken, relationQuery, suggestions as suggest } from '../lib/quickadd';
 import { QuickPreview, TIMER_SPENT_ERROR, useQuickParse } from './QuickPreview';
 
 interface Props {
@@ -26,13 +26,27 @@ export function QuickAdd({ timer, prefill, onClose, onDone }: Props) {
   const { create, startNew } = useActions();
   const { preview, error: parseError } = useQuickParse(text);
   const withTimer = timer || shift;
-  const error = submitError || parseError || (withTimer && preview?.spent ? TIMER_SPENT_ERROR : '');
+
 
   const token = currentToken(text);
-  const suggestions = useMemo(() => suggest(token, tags.map((t) => t.name), nss), [token, tags, nss]);
+  const tagSuggestions = useMemo(() => suggest(token, tags.map((t) => t.name), nss), [token, tags, nss]);
+  // After parent:, blocks: or blockedby:, open tasks matching the typed words.
+  const relation = currentRelation(text);
+  const { data: open = '' } = useOpenQuery();
+  const linkQuery = relation ? relationQuery(relation, open) : null;
+  const { data: found = [] } = useTasks(linkQuery ?? undefined, 8);
+  const suggestions: { key: string; label: string; apply: () => string }[] = relation
+    ? linkQuery
+      ? found.map((t) => ({ key: `task-${t.id}`, label: `#${t.id} ${t.title}`, apply: () => completeRelation(text, t.id) }))
+      : []
+    : tagSuggestions.map((v) => ({ key: v, label: `${token?.prefix ?? ''}${v}`, apply: () => completeToken(text, v) }));
 
-  const complete = (value: string) => {
-    setText(completeToken(text, value));
+  // While words after parent:/blocks: search for a task, the line can't parse yet: don't flag it.
+  const searching = linkQuery != null;
+  const error = submitError || (searching ? '' : parseError) || (withTimer && preview?.spent ? TIMER_SPENT_ERROR : '');
+
+  const complete = (s: { apply: () => string }) => {
+    setText(s.apply());
     setSel(0);
   };
 
@@ -99,7 +113,7 @@ export function QuickAdd({ timer, prefill, onClose, onDone }: Props) {
           <List id={`${id}-suggestions`} role="listbox" aria-label="Suggestions" dense sx={{ mt: 0.5, border: 1, borderColor: 'divider', borderRadius: 1, py: 0 }}>
             {suggestions.map((s, i) => (
               <ListItemButton
-                key={s}
+                key={s.key}
                 id={`${id}-suggestion-${i}`}
                 role="option"
                 aria-selected={i === sel}
@@ -110,9 +124,8 @@ export function QuickAdd({ timer, prefill, onClose, onDone }: Props) {
                   complete(s);
                 }}
               >
-                <Typography variant="body2">
-                  {token?.prefix}
-                  {s}
+                <Typography variant="body2" noWrap>
+                  {s.label}
                 </Typography>
               </ListItemButton>
             ))}
@@ -123,11 +136,15 @@ export function QuickAdd({ timer, prefill, onClose, onDone }: Props) {
             <Typography variant="body2" color="error" role="alert">
               {error}
             </Typography>
+          ) : searching ? (
+            <Typography variant="caption" color="text.secondary">
+              {suggestions.length ? '↑↓ pick a task · Tab inserts its id' : 'No matching open task · type its id'}
+            </Typography>
           ) : preview ? (
             <QuickPreview preview={preview} />
           ) : (
             <Typography variant="caption" color="text.secondary">
-              #tag · @project · !high/!1 · due:fri · remind:thu 9:00
+              #tag · @project · !high/!1 · due:fri · remind:thu 9:00 · parent:/blocks:/blockedby:task
               {timer ? ' · Tab completes · Enter adds and starts a timer' : ' · spent:1h30m 9:00 · Tab completes · Enter adds · Shift+Enter adds and starts a timer'}
             </Typography>
           )}

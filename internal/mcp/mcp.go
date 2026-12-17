@@ -6,6 +6,8 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -32,6 +34,9 @@ Filter language (search_tasks, time_report): space-separated terms, all must mat
   timer:running       a timer is running         remind:pending  reminder not acknowledged yet
   due:today|tomorrow|overdue|week|none|any  due:<=fri  due:2026-11-01
   remind:today|due    ended:today|week|>=2026-10-01   "some words"  free text in title/notes
+  parent:12|none      subtasks of 12, or top-level   blocked:yes  has a blocker that hasn't ended
+  blocks:12           tasks blocking 12              blockedby:12  tasks that 12 blocks
+  subtasks:open|any   has open (or any) subtasks
   sort:priority,due,-created   (also ended, tracked, activity, or a namespace name)
   Prefix a term with - to negate it. There is no is: term. For open tasks pass
   open_only: true to search_tasks; it follows the user's terminal values even when they
@@ -47,7 +52,17 @@ Quick-add syntax (create_task.quick, update_task.quick, start_timer_new_task.qui
   title, its tags are added, its dates are set and spent: is logged; a line with only tokens
   (e.g. "spent:1h 9:00") keeps the title.
   Dates: today, tomorrow, yesterday, mon..sun (today or the next one), +3d, +2w,
-  nwd (next working day), YYYY-MM-DD.`
+  nwd (next working day), YYYY-MM-DD.
+  Relations take task ids: parent:12 (once; parent:none unparents on update_task),
+  blocks:12,15 and blockedby:12 (repeatable; -blocks:12 / -blockedby:12 unlink on update_task).
+  parent, blocks and blockedby are reserved and can't be used as tags.
+
+Relations: a task has at most one parent, one level deep (a subtask can't have subtasks).
+A new subtask inherits its parent's project unless it names one. Tasks report parent,
+subtasks {open,total}, blocks, blocked_by and blocked (a blocker that hasn't ended).
+Blocking is informational: blocked tasks can still be worked on and closed. Closing a parent
+leaves its subtasks open unless close_task gets cascade: true. Deleting a parent moves its
+subtasks to the trash with it, and restoring the parent restores them.`
 
 // Handler returns the Streamable HTTP handler. Requests must already carry
 // the authenticated user in their context.
@@ -94,20 +109,35 @@ type (
 		OpenOnly bool   `json:"open_only,omitempty" jsonschema:"only tasks that have not ended (no terminal value)"`
 	}
 	createArgs struct {
-		Quick    string   `json:"quick,omitempty" jsonschema:"quick-add line; parsed for title, tags and dates"`
-		Title    string   `json:"title,omitempty" jsonschema:"title (overrides the one parsed from quick)"`
-		Notes    string   `json:"notes,omitempty" jsonschema:"Markdown notes"`
-		Tags     []string `json:"tags,omitempty" jsonschema:"extra tags"`
-		DueDate  string   `json:"due_date,omitempty" jsonschema:"due date YYYY-MM-DD"`
-		RemindAt string   `json:"remind_at,omitempty" jsonschema:"reminder instant, RFC 3339"`
+		Quick     string   `json:"quick,omitempty" jsonschema:"quick-add line; parsed for title, tags and dates"`
+		Title     string   `json:"title,omitempty" jsonschema:"title (overrides the one parsed from quick)"`
+		Notes     string   `json:"notes,omitempty" jsonschema:"Markdown notes"`
+		Tags      []string `json:"tags,omitempty" jsonschema:"extra tags"`
+		DueDate   string   `json:"due_date,omitempty" jsonschema:"due date YYYY-MM-DD"`
+		RemindAt  string   `json:"remind_at,omitempty" jsonschema:"reminder instant, RFC 3339"`
+		ParentID  int64    `json:"parent_id,omitempty" jsonschema:"make the task a subtask of this task"`
+		Blocks    []int64  `json:"blocks,omitempty" jsonschema:"ids of tasks this task blocks"`
+		BlockedBy []int64  `json:"blocked_by,omitempty" jsonschema:"ids of tasks blocking this task"`
 	}
 	updateArgs struct {
-		ID       int64   `json:"id" jsonschema:"task id"`
-		Quick    string  `json:"quick,omitempty" jsonschema:"quick-add line: its words become the title, its tags are added, its dates set"`
-		Title    *string `json:"title,omitempty" jsonschema:"title (overrides the one parsed from quick)"`
-		Notes    *string `json:"notes,omitempty" jsonschema:"Markdown notes (replaces existing)"`
-		DueDate  *string `json:"due_date,omitempty" jsonschema:"YYYY-MM-DD, or empty string to clear"`
-		RemindAt *string `json:"remind_at,omitempty" jsonschema:"RFC 3339 instant, or empty string to clear"`
+		ID        int64   `json:"id" jsonschema:"task id"`
+		Quick     string  `json:"quick,omitempty" jsonschema:"quick-add line: its words become the title, its tags are added, its dates set"`
+		Title     *string `json:"title,omitempty" jsonschema:"title (overrides the one parsed from quick)"`
+		Notes     *string `json:"notes,omitempty" jsonschema:"Markdown notes (replaces existing)"`
+		DueDate   *string `json:"due_date,omitempty" jsonschema:"YYYY-MM-DD, or empty string to clear"`
+		RemindAt  *string `json:"remind_at,omitempty" jsonschema:"RFC 3339 instant, or empty string to clear"`
+		ParentID  *int64  `json:"parent_id,omitempty" jsonschema:"make the task a subtask of this task, or 0 to make it top-level"`
+		Blocks    []int64 `json:"blocks,omitempty" jsonschema:"ids of tasks this task now also blocks"`
+		BlockedBy []int64 `json:"blocked_by,omitempty" jsonschema:"ids of tasks that now also block this task"`
+	}
+	closeArgs struct {
+		ID      int64 `json:"id" jsonschema:"task id"`
+		Cascade bool  `json:"cascade,omitempty" jsonschema:"also close the task's open subtasks"`
+	}
+	linkArgs struct {
+		TaskID  int64  `json:"task_id"`
+		Kind    string `json:"kind" jsonschema:"parent: task_id becomes a subtask of other_id; blocks: task_id blocks other_id"`
+		OtherID int64  `json:"other_id,omitempty" jsonschema:"the other task (not needed to unlink a parent)"`
 	}
 	tagArgs struct {
 		ID   int64    `json:"id" jsonschema:"task id"`
@@ -162,6 +192,46 @@ func parseInstant(s string) (*time.Time, error) {
 	return &t, err
 }
 
+func (a linkArgs) patch(link bool) (service.TaskPatch, error) {
+	var p service.TaskPatch
+	switch a.Kind {
+	case "parent":
+		if link {
+			p.ParentID = service.Some(a.OtherID)
+		} else {
+			p.ParentID = service.Optional[int64]{Set: true, Null: true}
+		}
+	case "blocks":
+		if a.OtherID == 0 {
+			return p, errors.New("other_id is required")
+		}
+		if link {
+			p.AddBlocks = []int64{a.OtherID}
+		} else {
+			p.RemoveBlocks = []int64{a.OtherID}
+		}
+	default:
+		return p, fmt.Errorf("unknown kind %q (use parent or blocks)", a.Kind)
+	}
+	return p, nil
+}
+
+// closeNote warns about subtasks left open by closing a task, and hints at
+// closing the parent once its last subtask is closed.
+func (t *tools) closeNote(ctx context.Context, task *service.Task) string {
+	if n := task.Subtasks.Open; n > 0 {
+		return fmt.Sprintf("Note: %d subtask(s) are still open; call close_task with cascade: true to close them too.", n)
+	}
+	if task.Parent == nil || task.Parent.Ended {
+		return ""
+	}
+	parent, err := t.svc.Task(ctx, t.uid, task.Parent.ID)
+	if err != nil || parent.Subtasks.Open > 0 {
+		return ""
+	}
+	return fmt.Sprintf("Hint: all subtasks of task %d %q are now done; it may be ready to close.", parent.ID, parent.Title)
+}
+
 func ro(title string) *mcp.ToolAnnotations {
 	return &mcp.ToolAnnotations{Title: title, ReadOnlyHint: true}
 }
@@ -185,7 +255,10 @@ func register(srv *mcp.Server, t *tools) {
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "create_task", Description: "Create a task, preferably from a quick-add line."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, a createArgs) (*mcp.CallToolResult, any, error) {
-			in := service.TaskInput{Quick: a.Quick, Title: a.Title, Notes: a.Notes, Tags: a.Tags}
+			in := service.TaskInput{Quick: a.Quick, Title: a.Title, Notes: a.Notes, Tags: a.Tags, Blocks: a.Blocks, BlockedBy: a.BlockedBy}
+			if a.ParentID != 0 {
+				in.ParentID = &a.ParentID
+			}
 			if a.DueDate != "" {
 				in.DueDate = &a.DueDate
 			}
@@ -198,7 +271,10 @@ func register(srv *mcp.Server, t *tools) {
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "update_task", Description: "Update a task's title, notes, due date or reminder, directly or from a quick-add line. Use add_tags/remove_tags to edit tags."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, a updateArgs) (*mcp.CallToolResult, any, error) {
-			p := service.TaskPatch{Quick: a.Quick}
+			p := service.TaskPatch{Quick: a.Quick, AddBlocks: a.Blocks, AddBlockedBy: a.BlockedBy}
+			if a.ParentID != nil {
+				p.ParentID = service.Optional[int64]{Set: true, Null: *a.ParentID == 0, Value: *a.ParentID}
+			}
 			if a.Title != nil {
 				p.Title = service.Some(*a.Title)
 			}
@@ -228,15 +304,40 @@ func register(srv *mcp.Server, t *tools) {
 		func(ctx context.Context, _ *mcp.CallToolRequest, a tagArgs) (*mcp.CallToolResult, any, error) {
 			return result(t.svc.UpdateTask(ctx, t.uid, a.ID, service.TaskPatch{RemoveTags: a.Tags}))
 		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "close_task", Description: "Close a task (sets its terminal status and stops its timer)."},
-		func(ctx context.Context, _ *mcp.CallToolRequest, a idArg) (*mcp.CallToolResult, any, error) {
-			return result(t.svc.UpdateTask(ctx, t.uid, a.ID, service.TaskPatch{Closed: service.Some(true)}))
+	mcp.AddTool(srv, &mcp.Tool{Name: "close_task", Description: "Close a task (sets its terminal status and stops its timer). " +
+		"Its open subtasks stay open unless cascade is true."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, a closeArgs) (*mcp.CallToolResult, any, error) {
+			task, err := t.svc.UpdateTask(ctx, t.uid, a.ID, service.TaskPatch{Closed: service.Some(true), CloseCascade: a.Cascade})
+			res, _, rerr := result(task, err)
+			if err != nil || rerr != nil {
+				return res, nil, rerr
+			}
+			if note := t.closeNote(ctx, task); note != "" {
+				res.Content = append(res.Content, &mcp.TextContent{Text: note})
+			}
+			return res, nil, nil
 		})
 	mcp.AddTool(srv, &mcp.Tool{Name: "reopen_task", Description: "Reopen an ended task (closed, cancelled or any terminal status)."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, a idArg) (*mcp.CallToolResult, any, error) {
 			return result(t.svc.UpdateTask(ctx, t.uid, a.ID, service.TaskPatch{Closed: service.Some(false)}))
 		})
-	mcp.AddTool(srv, &mcp.Tool{Name: "delete_task", Description: "Move a task to the trash (restorable for 30 days).", Annotations: destructive("Delete task")},
+	mcp.AddTool(srv, &mcp.Tool{Name: "link_tasks", Description: "Link two tasks: make task_id a subtask of other_id (kind parent), or record that task_id blocks other_id (kind blocks)."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, a linkArgs) (*mcp.CallToolResult, any, error) {
+			p, err := a.patch(true)
+			if err != nil {
+				return result(nil, err)
+			}
+			return result(t.svc.UpdateTask(ctx, t.uid, a.TaskID, p))
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "unlink_tasks", Description: "Remove a link: make task_id top-level (kind parent), or record that task_id no longer blocks other_id (kind blocks)."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, a linkArgs) (*mcp.CallToolResult, any, error) {
+			p, err := a.patch(false)
+			if err != nil {
+				return result(nil, err)
+			}
+			return result(t.svc.UpdateTask(ctx, t.uid, a.TaskID, p))
+		})
+	mcp.AddTool(srv, &mcp.Tool{Name: "delete_task", Description: "Move a task to the trash (restorable for 30 days). Its subtasks go to the trash with it.", Annotations: destructive("Delete task")},
 		func(ctx context.Context, _ *mcp.CallToolRequest, a idArg) (*mcp.CallToolResult, any, error) {
 			return result(map[string]bool{"deleted": true}, t.svc.DeleteTask(ctx, t.uid, a.ID))
 		})

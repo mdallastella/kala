@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { dateOf, dueLabel, isoDate, setZone, timeLabel, todayDate } from './format';
-import { completeToken, currentToken, searchQuery, suggestions, tagColor } from './quickadd';
+import { completeRelation, completeToken, currentRelation, currentToken, relationQuery, searchQuery, suggestions, tagColor } from './quickadd';
 import { normalizeBaseUrl, originPattern } from './settings';
 
 describe('quickadd', () => {
@@ -64,5 +64,15 @@ describe('format', () => {
     } finally {
       setZone(undefined);
     }
+  });
+});
+
+describe('relation tokens', () => {
+  it('finds, searches and completes the id being typed', () => {
+    expect(currentRelation('x blocks:12,fo')).toEqual({ key: 'blocks', partial: 'fo' });
+    expect(currentRelation('x parent:12 more')).toBeNull();
+    expect(relationQuery({ key: 'parent', partial: 'rel' }, '-status:closed')).toBe('"rel" parent:none -status:closed sort:-activity');
+    expect(relationQuery({ key: 'blocks', partial: '12' }, '')).toBeNull();
+    expect(completeRelation('x blocks:12,fo', 7)).toBe('x blocks:12,7 ');
   });
 });

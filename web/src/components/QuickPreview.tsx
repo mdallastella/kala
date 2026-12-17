@@ -34,6 +34,19 @@ export function spentLabel(s: NonNullable<QuickParse['spent']>): string {
   return `${duration(secs)} · ${timeLabel(s.started_at)}–${timeLabel(s.stopped_at)}`;
 }
 
+/** Labels for the relations a parsed line sets: parent, blocks, blocked by and their removal. */
+export function relationLabels(p: QuickParse): string[] {
+  const title = (id: number) => `#${id} ${p.refs?.[id] ?? ''}`.trim();
+  return [
+    ...(p.parent_id != null ? [`↳ subtask of ${title(p.parent_id)}`] : []),
+    ...(p.parent_clear ? ['↳ top level'] : []),
+    ...(p.blocks ?? []).map((id) => `blocks ${title(id)}`),
+    ...(p.blocked_by ?? []).map((id) => `blocked by ${title(id)}`),
+    ...(p.unblocks ?? []).map((id) => `no longer blocks ${title(id)}`),
+    ...(p.unblocked_by ?? []).map((id) => `no longer blocked by ${title(id)}`),
+  ];
+}
+
 /** Shows what a parsed quick-add line will do. */
 export function QuickPreview({ preview, showTitle = true }: { preview: QuickParse; showTitle?: boolean }) {
   return (
@@ -49,6 +62,9 @@ export function QuickPreview({ preview, showTitle = true }: { preview: QuickPars
       {preview.due_date && <Chip icon={<EventIcon />} label={dueLabel(preview.due_date)} variant="outlined" />}
       {preview.remind_at && <Chip icon={<AlarmIcon />} label={dateTimeLabel(preview.remind_at)} variant="outlined" />}
       {preview.spent && <Chip icon={<TimerIcon />} label={spentLabel(preview.spent)} variant="outlined" />}
+      {relationLabels(preview).map((l) => (
+        <Chip key={l} label={l} variant="outlined" />
+      ))}
     </Stack>
   );
 }

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -183,6 +184,38 @@ func TestTasksAndPAT(t *testing.T) {
 	}
 }
 
+func TestRelationsREST(t *testing.T) {
+	srv := newServer(t)
+	c := newClient(t, srv.URL)
+	c.register("a@example.com")
+	var parent, child service.Task
+	c.do("POST", "/api/v1/tasks", map[string]string{"quick": "Parent"}, &parent)
+	if code := c.do("POST", "/api/v1/tasks", map[string]any{"title": "Child", "parent_id": parent.ID}, &child); code != 201 {
+		t.Fatalf("create child: %d", code)
+	}
+	var got service.Task
+	if code := c.do("PATCH", fmt.Sprintf("/api/v1/tasks/%d", child.ID), map[string]any{"add_blocks": []int64{parent.ID}}, &got); code != 200 {
+		t.Fatalf("patch: %d", code)
+	}
+	if got.ParentID == nil || *got.ParentID != parent.ID || len(got.Blocks) != 1 || got.Blocks[0].Title != "Parent" {
+		t.Fatalf("got %+v", got)
+	}
+	if code := c.do("PATCH", fmt.Sprintf("/api/v1/tasks/%d", child.ID), map[string]any{"parent_id": nil}, &got); code != 200 || got.ParentID != nil {
+		t.Fatalf("clear parent: %d %+v", code, got)
+	}
+	var preview struct {
+		ParentID int64             `json:"parent_id"`
+		Refs     map[string]string `json:"refs"`
+	}
+	if code := c.do("POST", "/api/v1/tasks/parse", map[string]string{"quick": fmt.Sprintf("x parent:%d", parent.ID)}, &preview); code != 200 ||
+		preview.Refs[fmt.Sprint(parent.ID)] != "Parent" {
+		t.Fatalf("preview: %d %+v", code, preview)
+	}
+	if code := c.do("POST", "/api/v1/tasks/parse", map[string]string{"quick": "x parent:999"}, nil); code != 400 {
+		t.Fatalf("preview unknown id: %d", code)
+	}
+}
+
 func TestEventsStream(t *testing.T) {
 	srv := newServer(t)
 	c := newClient(t, srv.URL)
@@ -313,4 +346,34 @@ func TestMCP(t *testing.T) {
 	if err != nil || !res.IsError {
 		t.Fatalf("missing task should be a tool error: %v %+v", err, res)
 	}
+
+	// Relations: task 2 is a subtask of 3 and blocks 4.
+	call := func(name string, args map[string]any) string {
+		t.Helper()
+		res, err := sess.CallTool(ctx, &sdk.CallToolParams{Name: name, Arguments: args})
+		if err != nil || res.IsError {
+			t.Fatalf("%s: %v %+v", name, err, res)
+		}
+		var out []string
+		for _, c := range res.Content {
+			out = append(out, c.(*sdk.TextContent).Text)
+		}
+		return strings.Join(out, "\n")
+	}
+	call("create_task", map[string]any{"quick": "Child"})
+	call("create_task", map[string]any{"quick": "Parent"})
+	call("create_task", map[string]any{"quick": "Later"})
+	call("link_tasks", map[string]any{"task_id": 2, "kind": "parent", "other_id": 3})
+	call("link_tasks", map[string]any{"task_id": 2, "kind": "blocks", "other_id": 4})
+	if text := call("search_tasks", map[string]any{"query": "blocked:yes"}); !strings.Contains(text, "Later") {
+		t.Fatalf("blocked:yes: %s", text)
+	}
+	if text := call("close_task", map[string]any{"id": 3}); !strings.Contains(text, "cascade") {
+		t.Fatalf("close_task should warn about open subtasks: %s", text)
+	}
+	call("reopen_task", map[string]any{"id": 3})
+	if text := call("close_task", map[string]any{"id": 2}); !strings.Contains(text, "Hint:") {
+		t.Fatalf("closing the last subtask should hint: %s", text)
+	}
+	call("unlink_tasks", map[string]any{"task_id": 2, "kind": "parent"})
 }

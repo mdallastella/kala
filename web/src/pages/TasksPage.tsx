@@ -7,10 +7,12 @@ import { useActions, useNamespaces, useTasks } from '../api/hooks';
 import type { Task } from '../api/types';
 import { TaskDetail } from '../components/TaskDetail';
 import { TaskRow } from '../components/TaskRow';
+import { useTaskFlows } from '../components/taskFlows';
 import { useNow } from '../components/TimerStrip';
 import { useUi } from '../components/ui';
 import { useHotkeys, type Binding } from '../keys/hotkeys';
-import { dragTasks } from '../lib/dnd';
+import { dragTasks, useTaskDrop } from '../lib/dnd';
+import { buildTree, loadCollapsed, reparentError, saveCollapsed } from '../lib/tree';
 import { namespaceValues, statusOf } from '../lib/tags';
 import { usePageTitle } from '../lib/usePageTitle';
 
@@ -30,10 +32,31 @@ export function TasksPage({ query, title = 'Tasks' }: Props) {
   // The home page embeds this list and sets its own title.
   usePageTitle(query == null ? q || undefined : null, 'Tasks');
 
-  const { data: tasks = [], error, isPending } = useTasks(ready ? q : undefined);
+  const { data: all = [], error, isPending } = useTasks(ready ? q : undefined);
   const { data: nss } = useNamespaces();
   const actions = useActions();
+  const flows = useTaskFlows();
   const now = useNow();
+
+  // Subtasks nest under their parent; collapsed parents are remembered.
+  const [collapsed, setCollapsed] = useState<Set<number>>(loadCollapsed);
+  const setCollapsedOf = (id: number, value: boolean) =>
+    setCollapsed((c) => {
+      if (c.has(id) === value) return c;
+      const n = new Set(c);
+      if (value) n.add(id);
+      else n.delete(id);
+      saveCollapsed(n);
+      return n;
+    });
+  const rows = useMemo(() => buildTree(all, collapsed), [all, collapsed]);
+  // Navigation and selection follow the visible rows.
+  const tasks = useMemo(() => rows.map((r) => r.task), [rows]);
+  const [dragging, setDragging] = useState(false);
+  const topLevel = useTaskDrop((ids) => {
+    setDragging(false);
+    void flows.reparent(ids.filter((id) => all.find((t) => t.id === id)?.parent_id != null), null);
+  }, dragging);
 
   // Focus follows a task id; when that task leaves the list (closed,
   // deleted) it falls back to the row at the last known position.
@@ -82,12 +105,14 @@ export function TasksPage({ query, title = 'Tasks' }: Props) {
     const t = tasks[Math.max(0, Math.min(tasks.length - 1, index + delta))];
     if (t) setFocusId(t.id);
   };
-  const bulkOrSingle = (ts: Task[], op: 'close' | 'reopen') => {
-    if (ts.length === 1) actions.update.mutate({ id: ts[0].id, closed: op === 'close' }, { onError: fail });
-    else actions.bulk.mutate({ ids: ts.map((t) => t.id), op }, { onError: fail });
+  const reopen = (ts: Task[]) => {
+    if (ts.length === 1) actions.update.mutate({ id: ts[0].id, closed: false }, { onError: fail });
+    else actions.bulk.mutate({ ids: ts.map((t) => t.id), op: 'reopen' }, { onError: fail });
   };
   const toggleClosed = (ts = targets()) => {
-    if (ts.length) bulkOrSingle(ts, ts.every((t) => t.ended_at) ? 'reopen' : 'close');
+    if (!ts.length) return;
+    if (ts.every((t) => t.ended_at)) reopen(ts);
+    else void flows.close(ts);
   };
   const addTags = (tags: string[]) => {
     const ts = targets();
@@ -104,7 +129,7 @@ export function TasksPage({ query, title = 'Tasks' }: Props) {
   const toggleStatus = (status: string) => {
     const ts = targets();
     if (!ts.length) return;
-    if (ts.every((t) => statusOf(t.tags) === status)) bulkOrSingle(ts, 'reopen');
+    if (ts.every((t) => statusOf(t.tags) === status)) reopen(ts);
     else addTags([`status:${status}`]);
   };
   const toggleTimer = () => {
@@ -112,22 +137,26 @@ export function TasksPage({ query, title = 'Tasks' }: Props) {
   };
   const deleteTargets = () => {
     const ts = targets();
-    if (!ts.length) return;
     const ids = ts.map((t) => t.id);
-    actions.bulk.mutate(
-      { ids, op: 'delete' },
-      {
-        onSuccess: () => {
-          setSelection(new Set());
-          if (taskId && ids.includes(taskId)) openTask(null);
-          ui.notify(ids.length === 1 ? `Deleted “${ts[0].title}”` : `Deleted ${ids.length} tasks`, {
-            label: 'Undo',
-            run: () => actions.bulk.mutate({ ids, op: 'restore' }),
-          });
-        },
-        onError: fail,
-      },
-    );
+    void flows.remove(ts, () => {
+      setSelection(new Set());
+      if (taskId && (ids.includes(taskId) || ts.some((t) => all.some((c) => c.id === taskId && c.parent_id === t.id)))) openTask(null);
+    });
+  };
+  // Left folds the focused parent, or moves from a subtask to its parent; right unfolds.
+  const fold = () => {
+    if (!focused) return;
+    const row = rows.find((r) => r.task.id === focused.id);
+    if (row && row.children > 0 && !collapsed.has(focused.id)) setCollapsedOf(focused.id, true);
+    else if (row?.depth === 1 && focused.parent_id != null) setFocusId(focused.parent_id);
+  };
+  const unfold = () => focused && setCollapsedOf(focused.id, false);
+  const dropOn = (target: Task) => (ids: number[]) => {
+    setDragging(false);
+    const dragged = all.filter((t) => ids.includes(t.id) && t.id !== target.id);
+    const err = reparentError(target, dragged);
+    if (err) ui.notify(err);
+    else void flows.reparent(dragged.filter((t) => t.parent_id !== target.id).map((t) => t.id), target);
   };
   const toggleSelect = () => {
     if (!focused) return;
@@ -157,6 +186,8 @@ export function TasksPage({ query, title = 'Tasks' }: Props) {
     { keys: 'home', description: 'First task', group: g, run: () => tasks[0] && setFocusId(tasks[0].id) },
     { keys: 'G', description: 'Last task', group: g, run: () => tasks.length && setFocusId(tasks[tasks.length - 1].id) },
     { keys: 'end', description: 'Last task', group: g, hidden: true, run: () => tasks.length && setFocusId(tasks[tasks.length - 1].id) },
+    { keys: 'left', description: 'Fold subtasks / go to parent', group: g, run: fold },
+    { keys: 'right', description: 'Unfold subtasks', group: g, run: unfold },
     { keys: 'enter', description: 'Open task details', group: g, run: () => focused && openTask(focused.id) },
     { keys: 'o', description: 'Open task details', group: g, hidden: true, run: () => focused && openTask(focused.id) },
     { keys: 'e', description: 'Edit title', group: g, run: () => { if (focused) { openTask(focused.id); setFocusTitle((n) => n + 1); } } },
@@ -185,7 +216,6 @@ export function TasksPage({ query, title = 'Tasks' }: Props) {
   useHotkeys(bindings);
 
   const selectedCount = selection.size;
-  const rows = useMemo(() => tasks, [tasks]);
 
   return (
     <Box sx={{ display: 'flex', flex: 1, minHeight: 0 }}>
@@ -195,7 +225,7 @@ export function TasksPage({ query, title = 'Tasks' }: Props) {
             {title}
           </Typography>
           <Typography variant="body2" color="text.secondary">
-            {tasks.length} task{tasks.length === 1 ? '' : 's'}
+            {all.length} task{all.length === 1 ? '' : 's'}
           </Typography>
           <Typography variant="caption" color="text.disabled" sx={{ fontFamily: 'monospace' }} noWrap>
             {q}
@@ -211,10 +241,33 @@ export function TasksPage({ query, title = 'Tasks' }: Props) {
           </Alert>
         )}
         <List ref={listRef} disablePadding sx={{ overflowY: 'auto', flex: 1 }}>
-          {rows.map((t) => (
+          {dragging && all.some((t) => t.parent_id != null) && (
+            <Box
+              {...topLevel.props}
+              sx={{
+                px: 2,
+                py: 1,
+                borderBottom: 1,
+                borderColor: 'divider',
+                color: 'text.secondary',
+                bgcolor: topLevel.over ? 'action.selected' : 'action.hover',
+                typography: 'caption',
+              }}
+            >
+              Drop here to move to the top level
+            </Box>
+          )}
+          {rows.map(({ task: t, depth, children, outsideParent }) => (
             <TaskRow
               key={t.id}
               task={t}
+              depth={depth}
+              childRows={children}
+              collapsed={collapsed.has(t.id)}
+              onToggleCollapse={() => setCollapsedOf(t.id, !collapsed.has(t.id))}
+              outsideParent={outsideParent}
+              onDropTasks={dropOn(t)}
+              onDragEnd={() => setDragging(false)}
               now={t.running_since ? now : 0}
               focused={t.id === focused?.id}
               selected={selection.has(t.id)}
@@ -231,7 +284,11 @@ export function TasksPage({ query, title = 'Tasks' }: Props) {
                 } else openTask(t.id);
               }}
               onToggle={() => toggleClosed([t])}
-              onDragStart={(e) => dragTasks(e, selection.has(t.id) ? [...selection] : [t.id])}
+              onDragStart={(e) => {
+                dragTasks(e, selection.has(t.id) ? [...selection] : [t.id]);
+                // After the drag has started: changing the DOM in dragstart can cancel it.
+                setTimeout(() => setDragging(true));
+              }}
             />
           ))}
           {!isPending && !error && tasks.length === 0 && (
@@ -246,7 +303,7 @@ export function TasksPage({ query, title = 'Tasks' }: Props) {
       </Box>
       {taskId && (
         <Box sx={{ width: 420, flexShrink: 0, borderLeft: 1, borderColor: 'divider', bgcolor: 'background.paper' }}>
-          <TaskDetail key={taskId} id={taskId} focusTitle={focusTitle} onClose={() => openTask(null)} />
+          <TaskDetail key={taskId} id={taskId} focusTitle={focusTitle} onClose={() => openTask(null)} onOpen={openTask} />
         </Box>
       )}
     </Box>

@@ -1,13 +1,17 @@
-import { Box, Checkbox, ListItemButton, Tooltip, Typography } from '@mui/material';
+import { Box, Checkbox, IconButton, ListItemButton, Tooltip, Typography } from '@mui/material';
 import AlarmIcon from '@mui/icons-material/Alarm';
 import BlockIcon from '@mui/icons-material/Block';
+import ChevronRightIcon from '@mui/icons-material/ChevronRight';
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore';
+import LockOutlinedIcon from '@mui/icons-material/LockOutlined';
 import FlagIcon from '@mui/icons-material/Flag';
 import ForwardIcon from '@mui/icons-material/Forward';
 import HourglassEmptyIcon from '@mui/icons-material/HourglassEmpty';
 import NotesIcon from '@mui/icons-material/Notes';
 import PlayArrowIcon from '@mui/icons-material/PlayArrow';
 import { memo } from 'react';
-import type { Task } from '../api/types';
+import type { Task, TaskRef } from '../api/types';
+import { useTaskDrop } from '../lib/dnd';
 import { clock, dateTimeLabel, dueLabel, duration, isOverdue } from '../lib/format';
 import { chipTags, PRIORITY_COLORS, statusOf } from '../lib/tags';
 import { TagChip } from './TagChip';
@@ -24,9 +28,42 @@ interface Props {
   onClick: (e: React.MouseEvent) => void;
   onToggle: () => void;
   onDragStart?: (e: React.DragEvent) => void;
+  onDragEnd?: () => void;
+  /** 1 indents a subtask under its parent. */
+  depth?: number;
+  /** Subtasks listed under this row; shows a collapse toggle. */
+  childRows?: number;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
+  /** The parent of a subtask listed without it. */
+  outsideParent?: TaskRef;
+  /** Tasks dropped on the row become its subtasks. */
+  onDropTasks?: (ids: number[]) => void;
 }
 
-export const TaskRow = memo(function TaskRow({ task, focused, selected, open, now, onClick, onToggle, onDragStart }: Props) {
+/** Subtask progress: done of total. */
+export function subtaskLabel(t: Task): string {
+  return `${t.subtasks.total - t.subtasks.open}/${t.subtasks.total}`;
+}
+
+export const TaskRow = memo(function TaskRow({
+  task,
+  focused,
+  selected,
+  open,
+  now,
+  onClick,
+  onToggle,
+  onDragStart,
+  onDragEnd,
+  depth = 0,
+  childRows = 0,
+  collapsed = false,
+  onToggleCollapse,
+  outsideParent,
+  onDropTasks,
+}: Props) {
+  const drop = useTaskDrop((ids) => onDropTasks?.(ids), onDropTasks != null);
   const ended = task.ended_at != null;
   const prio = task.priority;
   const status = statusOf(task.tags);
@@ -40,8 +77,40 @@ export const TaskRow = memo(function TaskRow({ task, focused, selected, open, no
       onClick={onClick}
       draggable={onDragStart != null}
       onDragStart={onDragStart}
-      sx={{ py: 0.5, pl: 1, gap: 1, borderBottom: 1, borderColor: 'divider', alignItems: 'center', minHeight: 40 }}
+      onDragEnd={onDragEnd}
+      {...drop.props}
+      sx={{
+        py: 0.5,
+        pl: 1 + depth * 3.5,
+        gap: 1,
+        borderBottom: 1,
+        borderColor: 'divider',
+        alignItems: 'center',
+        minHeight: 40,
+        outline: drop.over ? 2 : 0,
+        outlineColor: 'primary.main',
+        outlineOffset: -2,
+        '& .kala-id': { visibility: 'hidden' },
+        '&:hover .kala-id, &.kala-focused .kala-id': { visibility: 'visible' },
+      }}
     >
+      <Box sx={{ width: 20, display: 'flex', ml: -0.5 }}>
+        {childRows > 0 && (
+          <IconButton
+            size="small"
+            tabIndex={-1}
+            aria-label={collapsed ? `Show ${childRows} subtasks` : 'Hide subtasks'}
+            aria-expanded={!collapsed}
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleCollapse?.();
+            }}
+            sx={{ p: 0 }}
+          >
+            {collapsed ? <ChevronRightIcon sx={{ fontSize: 18 }} /> : <ExpandMoreIcon sx={{ fontSize: 18 }} />}
+          </IconButton>
+        )}
+      </Box>
       <Checkbox
         size="small"
         checked={ended}
@@ -68,6 +137,30 @@ export const TaskRow = memo(function TaskRow({ task, focused, selected, open, no
         >
           {task.title}
         </Typography>
+        <Typography className="kala-id" variant="caption" color="text.disabled" sx={{ fontVariantNumeric: 'tabular-nums' }}>
+          #{task.id}
+        </Typography>
+        {outsideParent && (
+          <Typography variant="caption" color="text.secondary" noWrap sx={{ flexShrink: 3, minWidth: 30 }}>
+            ↳ {outsideParent.title}
+          </Typography>
+        )}
+        {task.subtasks.total > 0 && (
+          <Tooltip title={`${task.subtasks.open} of ${task.subtasks.total} subtasks open`}>
+            <Typography
+              variant="caption"
+              aria-label={`${task.subtasks.open} of ${task.subtasks.total} subtasks open`}
+              sx={{ px: 0.75, borderRadius: 1, bgcolor: 'action.hover', color: task.subtasks.open ? 'text.secondary' : 'success.main', fontVariantNumeric: 'tabular-nums' }}
+            >
+              {subtaskLabel(task)}
+            </Typography>
+          </Tooltip>
+        )}
+        {task.blocked && (
+          <Tooltip title={`Blocked by ${task.blocked_by.filter((b) => !b.ended).map((b) => `“${b.title}”`).join(', ')}`}>
+            <LockOutlinedIcon {...named('Blocked')} sx={{ fontSize: 14, color: 'warning.main' }} />
+          </Tooltip>
+        )}
         {task.notes && <NotesIcon {...named('Has notes')} sx={{ fontSize: 14, color: 'text.disabled' }} />}
         {status === 'pending' && (
           <Tooltip title="Pending">
@@ -101,10 +194,13 @@ export const TaskRow = memo(function TaskRow({ task, focused, selected, open, no
           {clock(running)}
         </Typography>
       ) : (
-        task.tracked_seconds > 0 && (
-          <Typography variant="caption" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>
-            {duration(task.tracked_seconds)}
-          </Typography>
+        (task.tracked_seconds > 0 || task.subtasks_tracked_seconds > 0) && (
+          <Tooltip title={task.subtasks_tracked_seconds > 0 ? `${duration(task.tracked_seconds)} on this task · ${duration(task.subtasks_tracked_seconds)} on subtasks` : ''}>
+            <Typography variant="caption" color="text.secondary" sx={{ fontVariantNumeric: 'tabular-nums' }}>
+              {task.tracked_seconds > 0 && duration(task.tracked_seconds)}
+              {task.subtasks_tracked_seconds > 0 && ` +${duration(task.subtasks_tracked_seconds)}`}
+            </Typography>
+          </Tooltip>
         )
       )}
       {task.due_date && (

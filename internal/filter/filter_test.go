@@ -48,3 +48,22 @@ func TestNegatedQuotedText(t *testing.T) {
 		}
 	}
 }
+
+func TestRelationTerms(t *testing.T) {
+	env := Env{Now: time.Date(2026, 10, 21, 8, 0, 0, 0, time.UTC), Cal: dates.Calendar{Loc: time.UTC}}
+	for _, q := range []string{"parent:12", "parent:none", "-parent:none", "parent:1,2", "blocks:3",
+		"blockedby:4", "blocked:yes", "-blocked:yes", "subtasks:open", "subtasks:any"} {
+		if _, err := Compile(q, env); err != nil {
+			t.Errorf("%s: %v", q, err)
+		}
+	}
+	for _, q := range []string{"parent:", "parent:x", "blocks:0", "blocked:no", "subtasks:closed"} {
+		if _, err := Compile(q, env); err == nil {
+			t.Errorf("%s: want error", q)
+		}
+	}
+	q, _ := Compile("parent:1,2", env)
+	if q.Where != "t.parent_id IN (?,?)" || !slices.Equal(q.Args, []any{int64(1), int64(2)}) {
+		t.Errorf("parent:1,2 = %s %v", q.Where, q.Args)
+	}
+}

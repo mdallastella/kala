@@ -39,6 +39,14 @@ export interface QuickParse {
   remind_at?: string;
   /** Time already spent, logged as a completed time entry. */
   spent?: { started_at: string; stopped_at: string };
+  parent_id?: number;
+  parent_clear?: boolean;
+  blocks?: number[];
+  blocked_by?: number[];
+  unblocks?: number[];
+  unblocked_by?: number[];
+  /** Titles of the tasks the ids above refer to. */
+  refs?: Record<string, string>;
 }
 
 export interface ApiErrorBody {

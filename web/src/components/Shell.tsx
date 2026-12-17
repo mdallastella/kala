@@ -37,7 +37,7 @@ import { QuickAdd } from './QuickAdd';
 import { Sidebar, useTagQuery } from './Sidebar';
 import { TagPicker } from './TagPicker';
 import { TimerStrip, useTimerFavicon } from './TimerStrip';
-import { UiContext, type ConfirmOptions, type NotifyAction, type Ui } from './ui';
+import { UiContext, type ChooseOptions, type ConfirmOptions, type NotifyAction, type Ui } from './ui';
 
 const DRAWER = 248;
 
@@ -66,7 +66,7 @@ export function Shell() {
   const [tagPick, setTagPick] = useState<{ tasks: Task[]; mode: 'tags' | 'project' } | null>(null);
   const [datePick, setDatePick] = useState<{ tasks: Task[]; kind: 'due' | 'remind' } | null>(null);
   const [spentTask, setSpentTask] = useState<Task | null>(null);
-  const [confirmReq, setConfirmReq] = useState<{ opts: ConfirmOptions; resolve: (ok: boolean) => void } | null>(null);
+  const [confirmReq, setConfirmReq] = useState<{ opts: ChooseOptions; resolve: (value: string | null) => void } | null>(null);
   const { q: currentQuery } = useCurrentQuery();
   // Draft filter text while the user edits it; null shows the current query.
   const [draft, setDraft] = useState<string | null>(null);
@@ -74,7 +74,12 @@ export function Shell() {
   const filterRef = useRef<HTMLInputElement>(null);
 
   const notify = useCallback((message: string, action?: NotifyAction) => setToast({ key: Date.now(), message, action }), []);
-  const confirm = useCallback((opts: ConfirmOptions) => new Promise<boolean>((resolve) => setConfirmReq({ opts, resolve })), []);
+  const choose = useCallback((opts: ChooseOptions) => new Promise<string | null>((resolve) => setConfirmReq({ opts, resolve })), []);
+  const confirm = useCallback(
+    async ({ confirmLabel = 'Delete', ...opts }: ConfirmOptions) =>
+      (await choose({ ...opts, choices: [{ value: 'ok', label: confirmLabel, destructive: true }] })) === 'ok',
+    [choose],
+  );
 
   const ui: Ui = useMemo(
     () => ({
@@ -89,9 +94,10 @@ export function Shell() {
       pickDate: (tasks, kind) => setDatePick({ tasks, kind }),
       logTime: (task) => setSpentTask(task),
       confirm,
+      choose,
       currentQuery,
     }),
-    [notify, confirm, currentQuery],
+    [notify, confirm, choose, currentQuery],
   );
 
   const toggleTheme = () => setMode(dark ? 'light' : 'dark');
@@ -232,8 +238,8 @@ export function Shell() {
       {confirmReq && (
         <ConfirmDialog
           {...confirmReq.opts}
-          onAnswer={(ok) => {
-            confirmReq.resolve(ok);
+          onAnswer={(value) => {
+            confirmReq.resolve(value);
             setConfirmReq(null);
           }}
         />

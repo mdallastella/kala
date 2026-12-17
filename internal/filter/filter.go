@@ -8,6 +8,10 @@
 //	project:             task has any tag in the namespace
 //	#urgent              tag without namespace
 //	timer:running        task has a running timer
+//	parent:12|none       subtasks of task 12 (comma list allowed), or top-level tasks
+//	blocks:12            tasks that block task 12; blockedby:12 tasks that 12 blocks
+//	blocked:yes          task has a blocker that has not ended
+//	subtasks:open|any    task has open (or any) subtasks
 //	due:today|tomorrow|overdue|week|none|any, due:<=fri, due:2026-11-01
 //	remind:today|due|pending|none|any
 //	ended:today|week, ended:>=2026-10-01   when the task got a terminal value
@@ -28,6 +32,7 @@ import (
 	"time"
 
 	"kala/internal/dates"
+	"kala/internal/quickadd"
 	"kala/internal/tags"
 )
 
@@ -95,6 +100,12 @@ func Compile(q string, env Env) (*Query, error) {
 			return nil, ErrIsRemoved
 		case hasColon && key == "closed":
 			return nil, fmt.Errorf("closed: was renamed to ended: (e.g. ended:week)")
+		case hasColon && (key == quickadd.KeyParent || key == quickadd.KeyBlocks || key == quickadd.KeyBlockedBy):
+			cond, a, err = relationCond(key, strings.ToLower(val))
+		case hasColon && key == "blocked":
+			cond, err = blockedCond(strings.ToLower(val))
+		case hasColon && key == "subtasks":
+			cond, err = subtasksCond(strings.ToLower(val))
 		case hasColon && key == "timer":
 			cond, err = timerCond(strings.ToLower(val))
 		case hasColon && key == "due":
@@ -228,6 +239,51 @@ func tagCond(s string) (string, []any, error) {
 // ErrIsRemoved is returned for any is: term.
 var ErrIsRemoved = errors.New("is: was removed: filter open tasks by status (e.g. -status:closed,cancelled), " +
 	"and use timer:running or remind:pending")
+
+// openBlocker matches a blocker that still counts: not ended, not in the trash.
+const openBlocker = `EXISTS (SELECT 1 FROM task_blocks b JOIN tasks bt ON bt.id = b.blocker_id
+	WHERE b.blocked_id = t.id AND bt.ended_at IS NULL AND bt.deleted_at IS NULL)`
+
+func relationCond(key, v string) (string, []any, error) {
+	if key == quickadd.KeyParent && v == "none" {
+		return "t.parent_id IS NULL", nil, nil
+	}
+	ids, err := quickadd.ParseIDs(key, v)
+	if err != nil {
+		return "", nil, fmt.Errorf("%w (e.g. %s:12 or %s:12,15)", err, key, key)
+	}
+	in := "(" + strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") + ")"
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	switch key {
+	case quickadd.KeyParent:
+		return "t.parent_id IN " + in, args, nil
+	case quickadd.KeyBlocks:
+		return "EXISTS (SELECT 1 FROM task_blocks b WHERE b.blocker_id = t.id AND b.blocked_id IN " + in + ")", args, nil
+	default:
+		return "EXISTS (SELECT 1 FROM task_blocks b WHERE b.blocked_id = t.id AND b.blocker_id IN " + in + ")", args, nil
+	}
+}
+
+func blockedCond(v string) (string, error) {
+	if v == "yes" {
+		return openBlocker, nil
+	}
+	return "", fmt.Errorf("unknown blocked:%s (use blocked:yes, or -blocked:yes)", v)
+}
+
+func subtasksCond(v string) (string, error) {
+	const child = "EXISTS (SELECT 1 FROM tasks c WHERE c.parent_id = t.id AND c.deleted_at IS NULL"
+	switch v {
+	case "open":
+		return child + " AND c.ended_at IS NULL)", nil
+	case "any":
+		return child + ")", nil
+	}
+	return "", fmt.Errorf("unknown subtasks:%s (use subtasks:open or subtasks:any)", v)
+}
 
 func timerCond(v string) (string, error) {
 	if v == "running" {
