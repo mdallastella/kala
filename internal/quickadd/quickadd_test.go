@@ -154,9 +154,20 @@ func TestReserved(t *testing.T) {
 	if r, err := Parse("x #parent #blocks", now, cal, nil); err != nil || !slices.Equal(r.Tags, []string{"parent", "blocks"}) {
 		t.Errorf("bare tags: %v %+v", err, r)
 	}
-	for in, want := range map[string]string{"parent:home": "parent-tag:home", "subtasks:a:b": "subtasks-tag:a:b", "parent": "parent", "client:x": "client:x"} {
-		if got := Unreserve(in); got != want {
-			t.Errorf("Unreserve(%q) = %q, want %q", in, got, want)
+	// parent-tag is taken (by a bare tag or a namespace), so parent: moves on.
+	u := NewUnreserver(func(name string) bool { return name == "parent-tag" || name == "parent-tag-tag" })
+	for in, want := range map[string]string{
+		"parent:home": "parent-tag-tag-tag:home", "Parent:x": "parent-tag-tag-tag:x", "subtasks:a:b": "subtasks-tag:a:b",
+		"parent": "parent", "client:x": "client:x",
+	} {
+		if got := u.Tag(in); got != want {
+			t.Errorf("Tag(%q) = %q, want %q", in, got, want)
 		}
+	}
+	if got := u.Namespace("parent"); got != "parent-tag-tag-tag" {
+		t.Errorf("Namespace(parent) = %q", got)
+	}
+	if got := u.Namespace("client"); got != "client" {
+		t.Errorf("Namespace(client) = %q", got)
 	}
 }

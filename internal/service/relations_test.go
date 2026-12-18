@@ -353,6 +353,49 @@ func TestImportRenamesReservedTags(t *testing.T) {
 	}
 }
 
+func TestImportRenamesReservedAvoidingCollisions(t *testing.T) {
+	s, _ := newService(t)
+	ctx := t.Context()
+	uid := register(t, s, "collide@example.com")
+	// The account already has a parent-tag namespace, and the export a bare
+	// blocks-tag tag: renamed names must not merge into either.
+	if _, err := s.CreateNamespace(ctx, uid, tags.Namespace{Name: "parent-tag"}); err != nil {
+		t.Fatal(err)
+	}
+	ex := &service.Export{
+		Version:    service.ExportVersion,
+		Namespaces: []tags.Namespace{{Name: "parent", Exclusive: true}},
+		Tasks: []service.ExportTask{{
+			Task:    service.Task{Title: "Old", Tags: []string{"parent:home", "blocks:x", "blocks-tag"}, CreatedAt: start, UpdatedAt: start},
+			Entries: []service.ExportEntry{},
+		}},
+	}
+	if _, err := s.Import(ctx, uid, ex); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.Tasks(ctx, uid, service.ListOptions{Query: "parent-tag-tag:home"})
+	if err != nil || len(list) != 1 {
+		t.Fatalf("renamed tag: %v %v", err, list)
+	}
+	if want := []string{"blocks-tag", "blocks-tag-tag:x", "parent-tag-tag:home"}; !slices.Equal(list[0].Tags, want) {
+		t.Errorf("tags = %v, want %v", list[0].Tags, want)
+	}
+	nss, err := s.Namespaces(ctx, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, ns := range nss {
+		names = append(names, ns.Name)
+		if ns.Name == "parent-tag-tag" && !ns.Exclusive {
+			t.Errorf("imported namespace lost its settings: %+v", ns)
+		}
+	}
+	if !slices.Contains(names, "parent-tag-tag") || !slices.Contains(names, "parent-tag") {
+		t.Errorf("namespaces = %v", names)
+	}
+}
+
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
 
 func TestBulkSetParent(t *testing.T) {

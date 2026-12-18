@@ -1,10 +1,12 @@
--- Pick one free replacement per user and reserved namespace. Check both
--- namespace definitions and tag prefixes so unrelated tag trees stay separate.
+-- Pick one free replacement per user and reserved namespace. Check namespace
+-- definitions and tag roots (the first segment, or a bare tag such as
+-- parent-tag) so unrelated tag trees stay separate. Import picks names the
+-- same way (quickadd.Unreserver).
 CREATE TEMP TABLE used_names (user_id INTEGER, name TEXT, PRIMARY KEY(user_id, name));
 INSERT INTO used_names
 SELECT user_id, name FROM namespaces
 UNION
-SELECT user_id, substr(name, 1, instr(name, ':') - 1) FROM tags WHERE instr(name, ':') > 0;
+SELECT user_id, CASE WHEN instr(name, ':') > 0 THEN substr(name, 1, instr(name, ':') - 1) ELSE name END FROM tags;
 
 CREATE TEMP TABLE replacements AS
 WITH RECURSIVE candidates(user_id, original, replacement) AS (

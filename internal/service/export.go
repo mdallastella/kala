@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"kala/internal/quickadd"
@@ -148,12 +149,15 @@ func (s *Service) Import(ctx context.Context, userID int64, ex *Export) (*Import
 		if err != nil {
 			return err
 		}
+		// Namespaces and tags made before relation keys were reserved are
+		// renamed (parent:x to parent-tag:x), into a name neither the
+		// account nor the export uses.
+		un, err := importUnreserver(ctx, tx, userID, existing, ex)
+		if err != nil {
+			return err
+		}
 		for _, ns := range ex.Namespaces {
-			// Namespaces and tags made before relation keys were reserved
-			// are renamed (parent:x to parent-tag:x).
-			if quickadd.IsReservedKey(ns.Name) {
-				ns.Name += "-tag"
-			}
+			ns.Name = un.Namespace(ns.Name)
 			if err := ns.Validate(); err != nil {
 				return errf(CodeInvalid, "namespace %q: %s", ns.Name, err.Error())
 			}
@@ -167,7 +171,7 @@ func (s *Service) Import(ctx context.Context, userID int64, ex *Export) (*Import
 			res.Namespaces++
 		}
 		for _, t := range ex.Tags {
-			name, err := tags.Normalize(quickadd.Unreserve(t.Name))
+			name, err := tags.Normalize(un.Tag(t.Name))
 			if err != nil {
 				return errf(CodeInvalid, "%s", err.Error())
 			}
@@ -202,7 +206,7 @@ func (s *Service) Import(ctx context.Context, userID int64, ex *Export) (*Import
 				return err
 			}
 			for i, n := range set {
-				set[i] = quickadd.Unreserve(n)
+				set[i] = un.Tag(n)
 			}
 			if err := setTaskTags(ctx, tx, userID, id, set); err != nil {
 				return err
@@ -235,6 +239,48 @@ func (s *Service) Import(ctx context.Context, userID int64, ex *Export) (*Import
 	}
 	s.publish(userID, "tasks", "tags", "timers", "namespaces")
 	return res, nil
+}
+
+// importUnreserver picks the renames for reserved namespaces, avoiding tag
+// roots and namespace names in the account and in the export.
+func importUnreserver(ctx context.Context, tx *sql.Tx, userID int64, existing tags.Rules, ex *Export) (quickadd.Unreserver, error) {
+	used := map[string]bool{}
+	for name := range existing {
+		used[name] = true
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT name FROM tags WHERE user_id = ?", userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		used[quickadd.TagRoot(name)] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	addTag := func(name string) {
+		// Invalid names are rejected later, when the tag is imported.
+		if n, err := tags.Normalize(name); err == nil {
+			used[quickadd.TagRoot(n)] = true
+		}
+	}
+	for _, ns := range ex.Namespaces {
+		used[strings.ToLower(ns.Name)] = true
+	}
+	for _, t := range ex.Tags {
+		addTag(t.Name)
+	}
+	for _, t := range ex.Tasks {
+		for _, name := range t.Tags {
+			addTag(name)
+		}
+	}
+	return quickadd.NewUnreserver(func(name string) bool { return used[name] }), nil
 }
 
 // importRelations links imported tasks as the export did. Links to tasks

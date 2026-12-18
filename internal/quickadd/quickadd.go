@@ -87,13 +87,50 @@ func IsReserved(tag string) bool {
 	return ok && IsReservedKey(ns)
 }
 
-// Unreserve renames a tag in a reserved namespace, parent:x to parent-tag:x,
-// for data made before the keys were reserved; other tags are unchanged.
-func Unreserve(tag string) string {
-	if ns, rest, ok := strings.Cut(tag, ":"); ok && IsReservedKey(ns) {
-		return ns + "-tag:" + rest
+// Unreserver renames namespaces and tags that use a reserved key, for data
+// made before the keys were reserved: parent:x becomes parent-tag:x, or
+// parent-tag-tag:x when parent-tag is taken. Migration 0009 picks names the
+// same way.
+type Unreserver map[string]string
+
+// NewUnreserver picks a replacement for each reserved key: the first of
+// key-tag, key-tag-tag, … that used reports free. used is given tag roots
+// (the part before the first colon, or a bare tag) and namespace names.
+func NewUnreserver(used func(name string) bool) Unreserver {
+	u := Unreserver{}
+	for _, k := range ReservedKeys {
+		r := k + "-tag"
+		for used(r) {
+			r += "-tag"
+		}
+		u[k] = r
+	}
+	return u
+}
+
+// Namespace renames a reserved namespace name; other names are unchanged.
+func (u Unreserver) Namespace(ns string) string {
+	if r, ok := u[strings.ToLower(ns)]; ok {
+		return r
+	}
+	return ns
+}
+
+// Tag renames a tag in a reserved namespace; other tags are unchanged.
+func (u Unreserver) Tag(tag string) string {
+	if ns, rest, ok := strings.Cut(tag, ":"); ok {
+		if r, ok := u[strings.ToLower(ns)]; ok {
+			return r + ":" + rest
+		}
 	}
 	return tag
+}
+
+// TagRoot is a tag's first segment: client for client:acme, or the whole
+// name of a bare tag.
+func TagRoot(tag string) string {
+	root, _, _ := strings.Cut(tag, ":")
+	return root
 }
 
 // ParseIDs parses a comma-separated list of task ids.

@@ -127,7 +127,7 @@ Relations take task ids (shown as `#12` in the details and on hover): `parent:12
 `blocks:12` and `blockedby:12` link it (repeatable, comma lists allowed: `blocks:12,15`). `parent:`, `blocks:`,
 `blockedby:`, `blocked:` and `subtasks:` are reserved, so they can't be tag namespaces (a bare `#parent` tag is
 fine). Tags and namespaces that used them before are renamed on upgrade and on import, e.g. `parent:home` to
-`parent-tag:home`.
+`parent-tag:home` (or `parent-tag-tag:home` if `parent-tag` is already in use).
 Dates: `today`, `tomorrow`, `yesterday`, `mon`…`sun` (today or the next one), `+3d`, `+2w`, `nwd` (next working day),
 `YYYY-MM-DD`. Reminders are not checked against the clock: `remind:today 8:00` at 10:00 fires right away.
 

@@ -195,7 +195,8 @@ func TestReservedMigration(t *testing.T) {
  CREATE TABLE tags(user_id INTEGER, name TEXT, UNIQUE(user_id,name));
  CREATE TABLE tasks(id INTEGER, deleted_at TEXT, deleted_with INTEGER, parent_id INTEGER);
  INSERT INTO namespaces VALUES(1,'parent'),(1,'parent-tag');
- INSERT INTO tags VALUES(1,'parent:home'),(1,'parent-tag:home'),(1,'parent-tag-tag:other'),(2,'parent:home'),(1,'parent');
+ INSERT INTO tags VALUES(1,'parent:home'),(1,'parent-tag:home'),(1,'parent-tag-tag:other'),(2,'parent:home'),(1,'parent'),
+ (3,'blocks:x'),(3,'blocks-tag');
  PRAGMA user_version=8;`)
 	if err != nil {
 		t.Fatal(err)
@@ -208,6 +209,10 @@ func TestReservedMigration(t *testing.T) {
  (user_id=1 AND name IN ('parent-tag-tag-tag:home','parent-tag:home','parent-tag-tag:other','parent'))
  OR (user_id=2 AND name='parent-tag:home')`).Scan(&count); err != nil || count != 5 {
 		t.Fatalf("tags %d: %v", count, err)
+	}
+	// A bare blocks-tag tag takes the name too, so blocks:x doesn't join its tree.
+	if err := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM tags WHERE user_id=3 AND name IN ('blocks-tag-tag:x','blocks-tag')").Scan(&count); err != nil || count != 2 {
+		t.Fatalf("bare tag collision %d: %v", count, err)
 	}
 	if err := db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM namespaces WHERE name IN ('parent-tag-tag-tag','parent-tag')").Scan(&count); err != nil || count != 2 {
 		t.Fatalf("namespaces %d: %v", count, err)
