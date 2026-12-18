@@ -2,6 +2,7 @@ package service_test
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strconv"
 	"testing"
@@ -353,3 +354,63 @@ func TestImportRenamesReservedTags(t *testing.T) {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+func TestBulkSetParent(t *testing.T) {
+	s, _ := newService(t)
+	ctx := t.Context()
+	uid := register(t, s, "bulk@example.com")
+	p := mustCreate(t, s, uid, service.TaskInput{Title: "parent"})
+	a := mustCreate(t, s, uid, service.TaskInput{Title: "first"})
+	b := mustCreate(t, s, uid, service.TaskInput{Title: "second"})
+	in := service.BulkInput{IDs: []int64{a.ID, p.ID}, Op: service.BulkSetParent, ParentID: service.Some(p.ID)}
+	if err := s.Bulk(ctx, uid, in); !service.IsCode(err, service.CodeInvalid) {
+		t.Fatalf("self-parent: %v", err)
+	}
+	if get(t, s, uid, a.ID).ParentID != nil {
+		t.Fatal("partial move")
+	}
+	in.IDs[1] = b.ID
+	if err := s.Bulk(ctx, uid, in); err != nil {
+		t.Fatal(err)
+	}
+	if get(t, s, uid, p.ID).Subtasks.Total != 2 {
+		t.Fatal("missing children")
+	}
+	in.ParentID = service.Optional[int64]{Set: true, Null: true}
+	if err := s.Bulk(ctx, uid, in); err != nil {
+		t.Fatal(err)
+	}
+	if get(t, s, uid, p.ID).Subtasks.Total != 0 {
+		t.Fatal("children still attached")
+	}
+}
+
+func TestImportRelationIntegrity(t *testing.T) {
+	s, _ := newService(t)
+	ctx := t.Context()
+	uid := register(t, s, "import@example.com")
+	p := int64(1)
+	now := time.Now()
+	ex := service.Export{Version: service.ExportVersion, Tasks: []service.ExportTask{
+		{Task: service.Task{ID: p, Title: "P"}, BlocksIDs: []int64{2}},
+		{Task: service.Task{ID: 2, Title: "C", ParentID: &p, DeletedWith: &p, DeletedAt: &now}, BlocksIDs: []int64{p}},
+	}}
+	if _, err := s.Import(ctx, uid, &ex); !service.IsCode(err, service.CodeInvalid) {
+		t.Fatalf("cycle through trash: %v", err)
+	}
+	ex.Tasks[1].BlocksIDs = nil
+	if _, err := s.Import(ctx, uid, &ex); err != nil {
+		t.Fatal(err)
+	}
+	live, err := s.Tasks(ctx, uid, service.ListOptions{})
+	if err != nil || len(live) != 1 {
+		t.Fatalf("expected one live task after rollback and retry: %v %v", live, err)
+	}
+	if err := s.PurgeTask(ctx, uid, live[0].ID); !errors.Is(err, service.ErrNotFound) {
+		t.Fatalf("purge live parent: %v", err)
+	}
+	trash, err := s.Tasks(ctx, uid, service.ListOptions{Deleted: true})
+	if err != nil || len(trash) != 1 || trash[0].DeletedWith != nil {
+		t.Fatalf("expected independent trashed child: %v %v", trash, err)
+	}
+}

@@ -207,7 +207,7 @@ JSON under `/api/v1`. `POST /tasks` and `PATCH /tasks/{id}` take a `quick` line 
 (explicit fields win); clear `due_date` / `remind_at` with `null` (other fields reject it). Relations: `parent_id`
 (`null` unparents on `PATCH`), `blocks` / `blocked_by` on create, `add_blocks`, `remove_blocks`, `add_blocked_by`,
 `remove_blocked_by` on `PATCH`, and `close_cascade` with `closed: true`. `POST /tasks/bulk` ops: `add_tags`,
-`remove_tags`, `set_due`, `set_remind`, `close` (with `cascade`), `reopen`, `delete`, `restore`. `GET /filters/open` returns
+`remove_tags`, `set_parent` (with `parent_id`, or `null` to unparent), `set_due`, `set_remind`, `close` (with `cascade`), `reopen`, `delete`, `restore`. `GET /filters/open` returns
 `{"query": "…"}`, the filter for open tasks. Errors are `{"error": {"code", "message", "details?"}}`. Authenticate with
 `Authorization: Bearer <access JWT | personal access token>`. Access JWTs last 15 minutes and are
 renewed with `POST /auth/refresh`, using the HttpOnly refresh cookie (rotated on every use; reusing

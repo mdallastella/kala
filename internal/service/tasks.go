@@ -803,15 +803,20 @@ func (s *Service) restoreTask(ctx context.Context, tx *sql.Tx, userID, id int64)
 // PurgeTask permanently deletes a task from the trash, with the subtasks
 // that went to the trash with it.
 func (s *Service) PurgeTask(ctx context.Context, userID, id int64) error {
-	if _, err := s.db.ExecContext(ctx, "DELETE FROM tasks WHERE deleted_with = ? AND user_id = ? AND deleted_at IS NOT NULL", id, userID); err != nil {
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		// Deleting the parent clears parent_id but preserves deleted_with.
+		res, err := tx.ExecContext(ctx, "DELETE FROM tasks WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL", id, userID)
+		if err != nil {
+			return err
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		_, err = tx.ExecContext(ctx, "DELETE FROM tasks WHERE deleted_with = ? AND user_id = ? AND deleted_at IS NOT NULL", id, userID)
 		return err
-	}
-	res, err := s.db.ExecContext(ctx, "DELETE FROM tasks WHERE id = ? AND user_id = ? AND deleted_at IS NOT NULL", id, userID)
+	})
 	if err != nil {
 		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
 	}
 	s.publish(userID, "tasks", "tags")
 	return nil
@@ -835,6 +840,7 @@ func (s *Service) PurgeExpired(ctx context.Context) error {
 const (
 	BulkAddTags    = "add_tags"
 	BulkRemoveTags = "remove_tags"
+	BulkSetParent  = "set_parent"
 	BulkSetDue     = "set_due"
 	BulkSetRemind  = "set_remind"
 	BulkClose      = "close"
@@ -847,6 +853,7 @@ const (
 type BulkInput struct {
 	IDs      []int64             `json:"ids"`
 	Op       string              `json:"op"`
+	ParentID Optional[int64]     `json:"parent_id"`
 	Tags     []string            `json:"tags,omitempty"`
 	DueDate  Optional[string]    `json:"due_date"`
 	RemindAt Optional[time.Time] `json:"remind_at"`
@@ -878,6 +885,11 @@ func (s *Service) Bulk(ctx context.Context, userID int64, in BulkInput) error {
 				err = s.updateTask(ctx, tx, userID, id, TaskPatch{AddTags: in.Tags})
 			case BulkRemoveTags:
 				err = s.updateTask(ctx, tx, userID, id, TaskPatch{RemoveTags: in.Tags})
+			case BulkSetParent:
+				if !in.ParentID.Set {
+					return errf(CodeInvalid, "parent_id is required (null clears it)")
+				}
+				err = s.updateTask(ctx, tx, userID, id, TaskPatch{ParentID: in.ParentID})
 			case BulkSetDue:
 				if !in.DueDate.Set {
 					return errf(CodeInvalid, "due_date is required (null clears it)")

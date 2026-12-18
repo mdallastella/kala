@@ -86,6 +86,11 @@ func addBlock(ctx context.Context, q querier, userID, blocker, blocked int64) er
 			return err
 		}
 	}
+	return linkBlock(ctx, q, blocker, blocked)
+}
+
+// linkBlock also handles imported tasks, which may be in the trash.
+func linkBlock(ctx context.Context, q querier, blocker, blocked int64) error {
 	var cycle bool
 	if err := q.QueryRowContext(ctx, `WITH RECURSIVE r(id) AS (
 			SELECT blocked_id FROM task_blocks WHERE blocker_id = ?

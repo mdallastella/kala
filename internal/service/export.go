@@ -242,7 +242,9 @@ func (s *Service) Import(ctx context.Context, userID int64, ex *Export) (*Import
 // subtask, keeping subtasks one level deep.
 func importRelations(ctx context.Context, tx *sql.Tx, tasks []ExportTask, newID map[int64]int64) error {
 	isChild := map[int64]bool{}
+	trashed := map[int64]bool{}
 	for _, t := range tasks {
+		trashed[t.ID] = t.DeletedAt != nil
 		if t.ParentID != nil {
 			if _, ok := newID[*t.ParentID]; ok {
 				isChild[t.ID] = true
@@ -257,7 +259,7 @@ func importRelations(ctx context.Context, tx *sql.Tx, tasks []ExportTask, newID 
 		if t.ParentID != nil {
 			if p, ok := newID[*t.ParentID]; ok && !isChild[*t.ParentID] {
 				var with *int64
-				if t.DeletedWith != nil && *t.DeletedWith == *t.ParentID {
+				if t.DeletedAt != nil && trashed[*t.ParentID] && t.DeletedWith != nil && *t.DeletedWith == *t.ParentID {
 					with = &p
 				}
 				if _, err := tx.ExecContext(ctx, "UPDATE tasks SET parent_id = ?, deleted_with = ? WHERE id = ?", p, with, id); err != nil {
@@ -267,7 +269,7 @@ func importRelations(ctx context.Context, tx *sql.Tx, tasks []ExportTask, newID 
 		}
 		for _, b := range t.BlocksIDs {
 			if to, ok := newID[b]; ok && to != id {
-				if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO task_blocks (blocker_id, blocked_id) VALUES (?, ?)", id, to); err != nil {
+				if err := linkBlock(ctx, tx, id, to); err != nil {
 					return err
 				}
 			}
