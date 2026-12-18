@@ -2,6 +2,7 @@ import { useCallback } from 'react';
 import { errorMessage, get } from '../api/client';
 import { useActions } from '../api/hooks';
 import type { Task } from '../api/types';
+import { additionalSubtasks } from '../lib/tree';
 import { useUi } from './ui';
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -39,15 +40,14 @@ export function useTaskFlows() {
     async (ts: Task[]) => {
       const open = ts.filter((t) => !t.ended_at);
       if (!open.length) return;
-      const subtasks = open.reduce((n, t) => n + t.subtasks.open, 0);
+      const subtasks = additionalSubtasks(open);
       let cascade = false;
       if (subtasks > 0) {
-        const parents = open.filter((t) => t.subtasks.open > 0);
         const answer = await ui.choose({
-          title: parents.length === 1 ? `Close “${parents[0].title}”?` : `Close ${plural(open.length, 'task')}?`,
-          message: `${plural(subtasks, 'subtask')} ${subtasks === 1 ? 'is' : 'are'} still open.`,
+          title: open.length === 1 ? `Close “${open[0].title}”?` : `Close ${plural(open.length, 'task')}?`,
+          message: `${plural(subtasks, 'subtask')} ${subtasks === 1 ? 'is' : 'are'} still open outside the selection.`,
           choices: [
-            { value: 'parent', label: parents.length === 1 && open.length === 1 ? 'Close parent only' : 'Close parents only' },
+            { value: 'selected', label: open.length === 1 ? 'Close parent only' : 'Close selected only' },
             { value: 'all', label: 'Close all' },
           ],
         });
@@ -96,14 +96,14 @@ export function useTaskFlows() {
     async (ids: number[], parent: Task | null) => {
       const moving = ids.filter((id) => id !== parent?.id);
       try {
-        for (const id of moving) await update.mutateAsync({ id, parent_id: parent ? parent.id : null });
-        if (moving.length)
-          ui.notify(parent ? `Moved ${plural(moving.length, 'task')} under “${parent.title}”` : `Moved ${plural(moving.length, 'task')} to the top level`);
+        if (!moving.length) return;
+        await bulk.mutateAsync({ ids: moving, op: 'set_parent', parent_id: parent?.id ?? null });
+        ui.notify(parent ? `Moved ${plural(moving.length, 'task')} under “${parent.title}”` : `Moved ${plural(moving.length, 'task')} to the top level`);
       } catch (e) {
         fail(e);
       }
     },
-    [ui, update, fail],
+    [ui, bulk, fail],
   );
 
   return { close, remove, reparent };

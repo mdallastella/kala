@@ -124,8 +124,10 @@ Write report #client:acme @kala !high due:fri remind:thu 9:00
 or starting at `HH:MM` today: `Call with Bob @acme spent:45m 14:00`. It can't be combined with starting a timer.
 `due:`, `remind:` and `spent:` may each appear once. Tags are checked against the namespaces while you type.
 Relations take task ids (shown as `#12` in the details and on hover): `parent:12` makes the task a subtask of 12,
-`blocks:12` and `blockedby:12` link it (repeatable, comma lists allowed: `blocks:12,15`). `parent`, `blocks` and
-`blockedby` are reserved, so they can't be used as tags.
+`blocks:12` and `blockedby:12` link it (repeatable, comma lists allowed: `blocks:12,15`). `parent:`, `blocks:`,
+`blockedby:`, `blocked:` and `subtasks:` are reserved, so they can't be tag namespaces (a bare `#parent` tag is
+fine). Tags and namespaces that used them before are renamed on upgrade and on import, e.g. `parent:home` to
+`parent-tag:home` (or `parent-tag-tag:home` if `parent-tag` is already in use).
 Dates: `today`, `tomorrow`, `yesterday`, `mon`…`sun` (today or the next one), `+3d`, `+2w`, `nwd` (next working day),
 `YYYY-MM-DD`. Reminders are not checked against the clock: `remind:today 8:00` at 10:00 fires right away.
 
@@ -205,7 +207,7 @@ JSON under `/api/v1`. `POST /tasks` and `PATCH /tasks/{id}` take a `quick` line 
 (explicit fields win); clear `due_date` / `remind_at` with `null` (other fields reject it). Relations: `parent_id`
 (`null` unparents on `PATCH`), `blocks` / `blocked_by` on create, `add_blocks`, `remove_blocks`, `add_blocked_by`,
 `remove_blocked_by` on `PATCH`, and `close_cascade` with `closed: true`. `POST /tasks/bulk` ops: `add_tags`,
-`remove_tags`, `set_due`, `set_remind`, `close` (with `cascade`), `reopen`, `delete`, `restore`. `GET /filters/open` returns
+`remove_tags`, `set_parent` (with `parent_id`, or `null` to unparent), `set_due`, `set_remind`, `close` (with `cascade`), `reopen`, `delete`, `restore`. `GET /filters/open` returns
 `{"query": "…"}`, the filter for open tasks. Errors are `{"error": {"code", "message", "details?"}}`. Authenticate with
 `Authorization: Bearer <access JWT | personal access token>`. Access JWTs last 15 minutes and are
 renewed with `POST /auth/refresh`, using the HttpOnly refresh cookie (rotated on every use; reusing

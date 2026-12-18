@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 
+	"kala/internal/quickadd"
 	"kala/internal/tags"
 )
 
@@ -92,6 +93,9 @@ func (s *Service) UpdateNamespace(ctx context.Context, userID, id int64, ns tags
 func (s *Service) saveNamespace(ctx context.Context, userID, id int64, ns tags.Namespace) (*tags.Namespace, error) {
 	if err := ns.Validate(); err != nil {
 		return nil, errf(CodeInvalid, "%s", err.Error())
+	}
+	if quickadd.IsReservedKey(ns.Name) {
+		return nil, errf(CodeInvalid, "%q is reserved for task relations and filters", ns.Name)
 	}
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		if id == 0 {

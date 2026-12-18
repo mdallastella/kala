@@ -108,7 +108,8 @@ export interface TaskPatch {
 
 export interface BulkInput {
   ids: number[];
-  op: 'add_tags' | 'remove_tags' | 'set_due' | 'set_remind' | 'close' | 'reopen' | 'delete' | 'restore';
+  parent_id?: number | null;
+  op: 'set_parent' | 'add_tags' | 'remove_tags' | 'set_due' | 'set_remind' | 'close' | 'reopen' | 'delete' | 'restore';
   tags?: string[];
   due_date?: string | null;
   remind_at?: string | null;

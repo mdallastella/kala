@@ -21,6 +21,7 @@ package quickadd
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -70,10 +71,66 @@ const (
 	KeyBlockedBy = "blockedby"
 )
 
-// IsReserved reports whether a tag name uses a reserved relation key.
+// ReservedKeys are the key: forms that quick-add and filters read as task
+// relations (blocked: and subtasks: are filter terms), so tags can't use them
+// as a namespace. A bare tag such as #parent is fine.
+var ReservedKeys = []string{KeyParent, KeyBlocks, KeyBlockedBy, "blocked", "subtasks"}
+
+// IsReservedKey reports whether a namespace name is a reserved key.
+func IsReservedKey(ns string) bool {
+	return slices.Contains(ReservedKeys, strings.ToLower(ns))
+}
+
+// IsReserved reports whether a tag name is in a reserved key's namespace.
 func IsReserved(tag string) bool {
-	ns, _, _ := strings.Cut(strings.ToLower(tag), ":")
-	return ns == KeyParent || ns == KeyBlocks || ns == KeyBlockedBy
+	ns, _, ok := strings.Cut(tag, ":")
+	return ok && IsReservedKey(ns)
+}
+
+// Unreserver renames namespaces and tags that use a reserved key, for data
+// made before the keys were reserved: parent:x becomes parent-tag:x, or
+// parent-tag-tag:x when parent-tag is taken. Migration 0009 picks names the
+// same way.
+type Unreserver map[string]string
+
+// NewUnreserver picks a replacement for each reserved key: the first of
+// key-tag, key-tag-tag, … that used reports free. used is given tag roots
+// (the part before the first colon, or a bare tag) and namespace names.
+func NewUnreserver(used func(name string) bool) Unreserver {
+	u := Unreserver{}
+	for _, k := range ReservedKeys {
+		r := k + "-tag"
+		for used(r) {
+			r += "-tag"
+		}
+		u[k] = r
+	}
+	return u
+}
+
+// Namespace renames a reserved namespace name; other names are unchanged.
+func (u Unreserver) Namespace(ns string) string {
+	if r, ok := u[strings.ToLower(ns)]; ok {
+		return r
+	}
+	return ns
+}
+
+// Tag renames a tag in a reserved namespace; other tags are unchanged.
+func (u Unreserver) Tag(tag string) string {
+	if ns, rest, ok := strings.Cut(tag, ":"); ok {
+		if r, ok := u[strings.ToLower(ns)]; ok {
+			return r + ":" + rest
+		}
+	}
+	return tag
+}
+
+// TagRoot is a tag's first segment: client for client:acme, or the whole
+// name of a bare tag.
+func TagRoot(tag string) string {
+	root, _, _ := strings.Cut(tag, ":")
+	return root
 }
 
 // ParseIDs parses a comma-separated list of task ids.

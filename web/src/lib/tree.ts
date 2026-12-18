@@ -61,3 +61,9 @@ export function reparentError(target: Task, dragged: Task[]): string | null {
   if (parent) return `“${parent.title}” has subtasks, so it can’t become a subtask`;
   return null;
 }
+
+/** Counts open subtasks that cascading would add to the selected open tasks. */
+export function additionalSubtasks(open: Task[]): number {
+  const ids = new Set(open.map((t) => t.id));
+  return open.reduce((n, t) => n + t.subtasks.open - (t.parent_id != null && ids.has(t.parent_id) ? 1 : 0), 0);
+}

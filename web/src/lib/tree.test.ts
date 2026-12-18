@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Task } from '../api/types';
-import { buildTree, reparentError } from './tree';
+import { additionalSubtasks, buildTree, reparentError } from './tree';
 
 const task = (id: number, parent: number | null = null, total = 0): Task => ({
   id,
@@ -50,4 +50,11 @@ describe('reparentError', () => {
     expect(reparentError(task(1, 7), [task(2)])).toMatch(/is a subtask/);
     expect(reparentError(task(1), [task(2, null, 3)])).toMatch(/has subtasks/);
   });
+});
+
+it('only prompts for open subtasks outside the selection', () => {
+  const parent = task(1, null, 2);
+  expect(additionalSubtasks([parent, task(2, 1)])).toBe(1);
+  expect(additionalSubtasks([parent, task(2, 1), task(3, 1)])).toBe(0);
+  expect(additionalSubtasks([task(2, 1)])).toBe(0);
 });

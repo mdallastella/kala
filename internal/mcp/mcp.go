@@ -55,7 +55,7 @@ Quick-add syntax (create_task.quick, update_task.quick, start_timer_new_task.qui
   nwd (next working day), YYYY-MM-DD.
   Relations take task ids: parent:12 (once; parent:none unparents on update_task),
   blocks:12,15 and blockedby:12 (repeatable; -blocks:12 / -blockedby:12 unlink on update_task).
-  parent, blocks and blockedby are reserved and can't be used as tags.
+  parent:, blocks:, blockedby:, blocked: and subtasks: are reserved and can't be tag namespaces.
 
 Relations: a task has at most one parent, one level deep (a subtask can't have subtasks).
 A new subtask inherits its parent's project unless it names one. Tasks report parent,

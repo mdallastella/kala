@@ -139,10 +139,35 @@ func TestParseRelations(t *testing.T) {
 	}
 	for _, bad := range []string{
 		"x parent:1 parent:2", "x parent:1,2", "x parent:abc", "x parent:none", "x blocks:", "x blocks:0",
-		"x -blocks:3", "x #parent:4", "x #blocks", "x #blockedby:2",
+		"x -blocks:3", "x #parent:4", "x #blockedby:2", "x #blocked:waiting", "x #subtasks:a",
 	} {
 		if _, err := Parse(bad, now, cal, nil); err == nil {
 			t.Errorf("%q: want error", bad)
 		}
+	}
+}
+
+func TestReserved(t *testing.T) {
+	cal := dates.Calendar{Loc: time.UTC}
+	now := time.Date(2026, 10, 21, 10, 0, 0, 0, time.UTC)
+	// A bare tag with a reserved key's name is fine: only key: is reserved.
+	if r, err := Parse("x #parent #blocks", now, cal, nil); err != nil || !slices.Equal(r.Tags, []string{"parent", "blocks"}) {
+		t.Errorf("bare tags: %v %+v", err, r)
+	}
+	// parent-tag is taken (by a bare tag or a namespace), so parent: moves on.
+	u := NewUnreserver(func(name string) bool { return name == "parent-tag" || name == "parent-tag-tag" })
+	for in, want := range map[string]string{
+		"parent:home": "parent-tag-tag-tag:home", "Parent:x": "parent-tag-tag-tag:x", "subtasks:a:b": "subtasks-tag:a:b",
+		"parent": "parent", "client:x": "client:x",
+	} {
+		if got := u.Tag(in); got != want {
+			t.Errorf("Tag(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := u.Namespace("parent"); got != "parent-tag-tag-tag" {
+		t.Errorf("Namespace(parent) = %q", got)
+	}
+	if got := u.Namespace("client"); got != "client" {
+		t.Errorf("Namespace(client) = %q", got)
 	}
 }

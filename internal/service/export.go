@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"strings"
 	"time"
 
+	"kala/internal/quickadd"
 	"kala/internal/tags"
 )
 
@@ -34,11 +36,10 @@ type ExportTask struct {
 	// importing a version 1 export.
 	ClosedAt *time.Time    `json:"closed_at,omitempty"`
 	Entries  []ExportEntry `json:"entries"`
-	// BlocksIDs are the ids of the tasks this one blocks, trash included;
-	// DeletedWith is the parent whose trashing trashed this task. Ids refer
-	// to the ids in the export.
-	BlocksIDs   []int64 `json:"blocks_ids,omitempty"`
-	DeletedWith *int64  `json:"deleted_with,omitempty"`
+	// BlocksIDs are the ids of the tasks this one blocks, trash included.
+	// Ids, here and in parent_id and deleted_with, refer to the ids in the
+	// export.
+	BlocksIDs []int64 `json:"blocks_ids,omitempty"`
 }
 
 // ExportEntry is a time entry in an export.
@@ -113,7 +114,7 @@ func (s *Service) Export(ctx context.Context, userID int64) (*Export, error) {
 		if e == nil {
 			e = []ExportEntry{}
 		}
-		ex.Tasks = append(ex.Tasks, ExportTask{Task: t, Entries: e, BlocksIDs: blocks[t.ID], DeletedWith: t.deletedWith})
+		ex.Tasks = append(ex.Tasks, ExportTask{Task: t, Entries: e, BlocksIDs: blocks[t.ID]})
 	}
 	return ex, nil
 }
@@ -148,7 +149,15 @@ func (s *Service) Import(ctx context.Context, userID int64, ex *Export) (*Import
 		if err != nil {
 			return err
 		}
+		// Namespaces and tags made before relation keys were reserved are
+		// renamed (parent:x to parent-tag:x), into a name neither the
+		// account nor the export uses.
+		un, err := importUnreserver(ctx, tx, userID, existing, ex)
+		if err != nil {
+			return err
+		}
 		for _, ns := range ex.Namespaces {
+			ns.Name = un.Namespace(ns.Name)
 			if err := ns.Validate(); err != nil {
 				return errf(CodeInvalid, "namespace %q: %s", ns.Name, err.Error())
 			}
@@ -162,7 +171,7 @@ func (s *Service) Import(ctx context.Context, userID int64, ex *Export) (*Import
 			res.Namespaces++
 		}
 		for _, t := range ex.Tags {
-			name, err := tags.Normalize(t.Name)
+			name, err := tags.Normalize(un.Tag(t.Name))
 			if err != nil {
 				return errf(CodeInvalid, "%s", err.Error())
 			}
@@ -196,8 +205,8 @@ func (s *Service) Import(ctx context.Context, userID int64, ex *Export) (*Import
 				tsOrNil(t.EndedAt), tsOrNil(t.DeletedAt), ts(t.CreatedAt), ts(t.UpdatedAt)).Scan(&id); err != nil {
 				return err
 			}
-			if err := checkReserved(set); err != nil {
-				return err
+			for i, n := range set {
+				set[i] = un.Tag(n)
 			}
 			if err := setTaskTags(ctx, tx, userID, id, set); err != nil {
 				return err
@@ -232,12 +241,56 @@ func (s *Service) Import(ctx context.Context, userID int64, ex *Export) (*Import
 	return res, nil
 }
 
+// importUnreserver picks the renames for reserved namespaces, avoiding tag
+// roots and namespace names in the account and in the export.
+func importUnreserver(ctx context.Context, tx *sql.Tx, userID int64, existing tags.Rules, ex *Export) (quickadd.Unreserver, error) {
+	used := map[string]bool{}
+	for name := range existing {
+		used[name] = true
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT name FROM tags WHERE user_id = ?", userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		used[quickadd.TagRoot(name)] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	addTag := func(name string) {
+		// Invalid names are rejected later, when the tag is imported.
+		if n, err := tags.Normalize(name); err == nil {
+			used[quickadd.TagRoot(n)] = true
+		}
+	}
+	for _, ns := range ex.Namespaces {
+		used[strings.ToLower(ns.Name)] = true
+	}
+	for _, t := range ex.Tags {
+		addTag(t.Name)
+	}
+	for _, t := range ex.Tasks {
+		for _, name := range t.Tags {
+			addTag(name)
+		}
+	}
+	return quickadd.NewUnreserver(func(name string) bool { return used[name] }), nil
+}
+
 // importRelations links imported tasks as the export did. Links to tasks
 // missing from the export are dropped, and so is a parent that is itself a
 // subtask, keeping subtasks one level deep.
 func importRelations(ctx context.Context, tx *sql.Tx, tasks []ExportTask, newID map[int64]int64) error {
 	isChild := map[int64]bool{}
+	trashed := map[int64]bool{}
 	for _, t := range tasks {
+		trashed[t.ID] = t.DeletedAt != nil
 		if t.ParentID != nil {
 			if _, ok := newID[*t.ParentID]; ok {
 				isChild[t.ID] = true
@@ -252,7 +305,7 @@ func importRelations(ctx context.Context, tx *sql.Tx, tasks []ExportTask, newID 
 		if t.ParentID != nil {
 			if p, ok := newID[*t.ParentID]; ok && !isChild[*t.ParentID] {
 				var with *int64
-				if t.DeletedWith != nil && *t.DeletedWith == *t.ParentID {
+				if t.DeletedAt != nil && trashed[*t.ParentID] && t.DeletedWith != nil && *t.DeletedWith == *t.ParentID {
 					with = &p
 				}
 				if _, err := tx.ExecContext(ctx, "UPDATE tasks SET parent_id = ?, deleted_with = ? WHERE id = ?", p, with, id); err != nil {
@@ -262,7 +315,7 @@ func importRelations(ctx context.Context, tx *sql.Tx, tasks []ExportTask, newID 
 		}
 		for _, b := range t.BlocksIDs {
 			if to, ok := newID[b]; ok && to != id {
-				if _, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO task_blocks (blocker_id, blocked_id) VALUES (?, ?)", id, to); err != nil {
+				if err := linkBlock(ctx, tx, id, to); err != nil {
 					return err
 				}
 			}

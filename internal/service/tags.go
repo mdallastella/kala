@@ -165,6 +165,9 @@ func (s *Service) RenameTag(ctx context.Context, userID int64, in RenameInput) (
 	if from == to {
 		return nil, errf(CodeInvalid, "from and to are the same")
 	}
+	if err := checkReserved([]string{to}); err != nil {
+		return nil, err
+	}
 	if tags.InSubtree(to, from) {
 		return nil, errf(CodeInvalid, "cannot rename %q into its own subtree", from)
 	}
