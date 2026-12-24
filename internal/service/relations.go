@@ -72,7 +72,12 @@ func setParent(ctx context.Context, q querier, userID, taskID int64, parentID *i
 			return errf(CodeInvalid, "task %d has subtasks, so it can't become a subtask", taskID)
 		}
 	}
-	_, err := q.ExecContext(ctx, "UPDATE tasks SET parent_id = ? WHERE id = ? AND user_id = ?", parentID, taskID, userID)
+	// Inherit only on attachment. Repeating the same parent must preserve a cleared date.
+	_, err := q.ExecContext(ctx, `UPDATE tasks SET parent_id = ?1,
+		due_date = CASE WHEN ?1 IS NOT NULL AND parent_id IS NOT ?1 AND due_date IS NULL AND ended_at IS NULL
+			THEN (SELECT due_date FROM tasks WHERE id = ?1)
+			ELSE due_date END
+		WHERE id = ?2 AND user_id = ?3`, parentID, taskID, userID)
 	return err
 }
 
