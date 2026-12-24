@@ -287,8 +287,13 @@ func TestRelationsExportImport(t *testing.T) {
 	s, _ := newService(t)
 	ctx := context.Background()
 	uid := register(t, s, "a@example.com")
-	p := mustCreate(t, s, uid, service.TaskInput{Title: "P"})
-	mustCreate(t, s, uid, service.TaskInput{Title: "C", ParentID: &p.ID})
+	due := "2026-03-06"
+	p := mustCreate(t, s, uid, service.TaskInput{Title: "P", DueDate: &due})
+	child := mustCreate(t, s, uid, service.TaskInput{Title: "C"})
+	attach := service.TaskPatch{ParentID: service.Some(p.ID), DueDate: service.Optional[string]{Set: true, Null: true}}
+	if c, err := s.UpdateTask(ctx, uid, child.ID, attach); err != nil || c.DueDate != nil {
+		t.Fatalf("explicit clear while attaching: %v %+v", err, c)
+	}
 	mustCreate(t, s, uid, service.TaskInput{Title: "B", Blocks: []int64{p.ID}})
 	if err := s.DeleteTask(ctx, uid, p.ID); err != nil {
 		t.Fatal(err)
@@ -312,6 +317,11 @@ func TestRelationsExportImport(t *testing.T) {
 	for _, x := range trash {
 		if x.Title == "P" {
 			np = x.ID
+			if x.DueDate == nil || *x.DueDate != due {
+				t.Error("import lost parent date")
+			}
+		} else if x.Title == "C" && x.DueDate != nil {
+			t.Error("import added a date to an undated subtask")
 		}
 	}
 	restored, err := s.RestoreTask(ctx, other, np)
@@ -402,9 +412,10 @@ func TestBulkSetParent(t *testing.T) {
 	s, _ := newService(t)
 	ctx := t.Context()
 	uid := register(t, s, "bulk@example.com")
-	p := mustCreate(t, s, uid, service.TaskInput{Title: "parent"})
+	due, own := "2026-03-06", "2026-03-04"
+	p := mustCreate(t, s, uid, service.TaskInput{Title: "parent", DueDate: &due})
 	a := mustCreate(t, s, uid, service.TaskInput{Title: "first"})
-	b := mustCreate(t, s, uid, service.TaskInput{Title: "second"})
+	b := mustCreate(t, s, uid, service.TaskInput{Title: "second", DueDate: &own})
 	in := service.BulkInput{IDs: []int64{a.ID, p.ID}, Op: service.BulkSetParent, ParentID: service.Some(p.ID)}
 	if err := s.Bulk(ctx, uid, in); !service.IsCode(err, service.CodeInvalid) {
 		t.Fatalf("self-parent: %v", err)
@@ -425,6 +436,12 @@ func TestBulkSetParent(t *testing.T) {
 	}
 	if get(t, s, uid, p.ID).Subtasks.Total != 0 {
 		t.Fatal("children still attached")
+	}
+	if got := get(t, s, uid, a.ID).DueDate; got == nil || *got != due {
+		t.Error("undated task should keep its inherited date after detaching")
+	}
+	if got := get(t, s, uid, b.ID).DueDate; got == nil || *got != own {
+		t.Error("dated task should keep its own date")
 	}
 }
 
@@ -455,5 +472,63 @@ func TestImportRelationIntegrity(t *testing.T) {
 	trash, err := s.Tasks(ctx, uid, service.ListOptions{Deleted: true})
 	if err != nil || len(trash) != 1 || trash[0].DeletedWith != nil {
 		t.Fatalf("expected independent trashed child: %v %v", trash, err)
+	}
+}
+
+func TestSubtaskDueDates(t *testing.T) {
+	s, _ := newService(t)
+	ctx := t.Context()
+	uid := register(t, s, "dates@example.com")
+	first, next := "2026-03-06", "2026-03-13"
+	reminder := time.Date(2026, 3, 5, 9, 0, 0, 0, time.UTC)
+	parent := mustCreate(t, s, uid, service.TaskInput{Title: "Release", DueDate: &first})
+	child := mustCreate(t, s, uid, service.TaskInput{Quick: "Notes parent:" + itoa(parent.ID), RemindAt: &reminder})
+	own := mustCreate(t, s, uid, service.TaskInput{Title: "Review", ParentID: &parent.ID, DueDate: &next})
+	done := mustCreate(t, s, uid, service.TaskInput{Title: "Done", ParentID: &parent.ID})
+	trash := mustCreate(t, s, uid, service.TaskInput{Title: "Trash", ParentID: &parent.ID})
+	check := func(id int64, want string) {
+		t.Helper()
+		got := get(t, s, uid, id).DueDate
+		if got == nil && want != "" || got != nil && *got != want {
+			t.Errorf("task %d: unexpected due date, want %q", id, want)
+		}
+	}
+	update := func(id int64, patch service.TaskPatch) {
+		t.Helper()
+		if _, err := s.UpdateTask(ctx, uid, id, patch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(child.ID, first)
+	check(own.ID, next)
+	update(child.ID, service.TaskPatch{DueDate: service.Optional[string]{Set: true, Null: true}})
+	update(child.ID, service.TaskPatch{ParentID: service.Some(parent.ID)})
+	check(child.ID, "")
+	update(done.ID, service.TaskPatch{Closed: service.Some(true)})
+	if err := s.DeleteTask(ctx, uid, trash.ID); err != nil {
+		t.Fatal(err)
+	}
+	update(parent.ID, service.TaskPatch{DueDate: service.Some(first)})
+	check(own.ID, next)
+	update(own.ID, service.TaskPatch{DueDate: service.Some("2026-03-04")})
+	check(parent.ID, first)
+	check(own.ID, "2026-03-04")
+	if err := s.Bulk(ctx, uid, service.BulkInput{IDs: []int64{parent.ID}, Op: service.BulkSetDue, DueDate: service.Some(next)}); err != nil {
+		t.Fatal(err)
+	}
+	check(child.ID, next)
+	check(own.ID, next)
+	update(parent.ID, service.TaskPatch{DueDate: service.Optional[string]{Set: true, Null: true}})
+	check(child.ID, "")
+	check(own.ID, "")
+	update(parent.ID, service.TaskPatch{DueDate: service.Some(next)})
+	check(child.ID, next)
+	check(done.ID, first)
+	if _, err := s.RestoreTask(ctx, uid, trash.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(trash.ID, first)
+	if got := get(t, s, uid, child.ID).RemindAt; got == nil || !got.Equal(reminder) {
+		t.Errorf("reminder changed to %v", got)
 	}
 }

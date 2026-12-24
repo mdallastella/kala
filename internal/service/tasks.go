@@ -430,6 +430,13 @@ func (s *Service) parseQuick(ctx context.Context, userID int64, line string,
 	return &res, nil
 }
 
+func sameDueDate(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
 func validateDue(d *string) error {
 	if d == nil {
 		return nil
@@ -646,7 +653,8 @@ func (s *Service) updateTask(ctx context.Context, tx *sql.Tx, userID, id int64, 
 	if err := cmp.Or(p.Title.notNull("title"), p.Notes.notNull("notes"), p.Tags.notNull("tags"), p.Closed.notNull("closed")); err != nil {
 		return err
 	}
-	if _, err := s.getTask(ctx, tx, userID, id, false); err != nil {
+	current, err := s.getTask(ctx, tx, userID, id, false)
+	if err != nil {
 		return err
 	}
 	var (
@@ -663,14 +671,22 @@ func (s *Service) updateTask(ctx context.Context, tx *sql.Tx, userID, id int64, 
 	if p.Notes.Set {
 		sets, args = append(sets, "notes = ?"), append(args, p.Notes.Value)
 	}
+	now := ts(s.now())
 	if p.DueDate.Set {
-		if p.DueDate.Null {
-			sets, args = append(sets, "due_date = ?"), append(args, nil)
-		} else {
-			if err := validateDue(&p.DueDate.Value); err != nil {
+		var due *string
+		if !p.DueDate.Null {
+			due = &p.DueDate.Value
+			if err := validateDue(due); err != nil {
 				return err
 			}
-			sets, args = append(sets, "due_date = ?"), append(args, p.DueDate.Value)
+		}
+		sets, args = append(sets, "due_date = ?"), append(args, due)
+		if !sameDueDate(current.DueDate, due) {
+			if _, err := tx.ExecContext(ctx, `UPDATE tasks SET due_date = ?1, updated_at = ?2
+				WHERE parent_id = ?3 AND user_id = ?4 AND deleted_at IS NULL AND ended_at IS NULL
+				AND due_date IS NOT ?1`, due, now, id, userID); err != nil {
+				return err
+			}
 		}
 	}
 	if p.RemindAt.Set {
@@ -680,18 +696,19 @@ func (s *Service) updateTask(ctx context.Context, tx *sql.Tx, userID, id int64, 
 		}
 		sets, args = append(sets, "remind_at = ?", "reminded_at = NULL"), append(args, v)
 	}
-	sets, args = append(sets, "updated_at = ?"), append(args, ts(s.now()))
+	// Apply the explicit date (including a clear) after any inheritance from a new parent.
+	if rel := p.relations(); !rel.empty() {
+		if err := applyRelations(ctx, tx, userID, id, rel); err != nil {
+			return err
+		}
+	}
+	sets, args = append(sets, "updated_at = ?"), append(args, now)
 	// sets only contains constant column assignments; values are bound.
 	if _, err := tx.ExecContext(ctx, "UPDATE tasks SET "+strings.Join(sets, ", ")+" WHERE id = ?", append(args, id)...); err != nil { //nolint:gosec // see above
 		return err
 	}
 	if err := insertSpent(ctx, tx, userID, id, p.spent); err != nil {
 		return err
-	}
-	if rel := p.relations(); !rel.empty() {
-		if err := applyRelations(ctx, tx, userID, id, rel); err != nil {
-			return err
-		}
 	}
 	if !p.Tags.Set && len(p.AddTags) == 0 && len(p.RemoveTags) == 0 && !p.Closed.Set && p.spent == nil {
 		return nil

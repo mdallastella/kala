@@ -25,6 +25,12 @@ Go backend (single binary, SQLite) + React/Material UI frontend + MCP server.
   Deleting a parent moves its subtasks to the trash with it, and restoring it brings them back.
   A task can also *block* others (no cycles); while a blocker hasn't ended (and isn't in the trash) the
   blocked task shows as blocked. That is information only: blocked tasks can still be timed and closed.
+- **Subtask due dates.** New subtasks and existing open tasks attached to a parent inherit its due
+  date if they have none. Detaching a task keeps its date. You can reschedule a subtask independently
+  until the parent's due date changes. Setting, moving or clearing the parent's date automatically
+  replaces the dates of all open subtasks, even those you scheduled separately. Selecting the same
+  date again leaves them alone. Completed and trashed tasks keep their dates. Reminders stay unchanged.
+  Imports and backup restores preserve dates, including missing dates.
 - **Time tracking:** any number of timers can run at once (one per task). Ending a task stops its timer,
   and starting a timer on an ended task reopens it. Reports group by day, task, tag or any namespace.
 - **Live sync** over server-sent events. Deleted tasks go to the trash for 30 days. JSON export/import
