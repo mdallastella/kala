@@ -165,6 +165,9 @@ blocked:yes             a blocker hasn't ended        -blocked:yes    nothing in
 sort:priority,due,-created   (a namespace name sorts by its value order; also ended, tracked, activity)
 ```
 
+Task lists default to newest first (`sort:-created`). Use `sort:priority,due,-created` to rank tasks by
+priority, then due date, then newest first.
+
 Status is a tag, so there is no `is:` term: open tasks are the ones without a terminal value. The server
 builds that filter from your namespaces (`GET /api/v1/filters/open`, `-status:closed,cancelled` with the
 defaults). The task list, sidebar, calendar and extension use it as their default, so they follow your

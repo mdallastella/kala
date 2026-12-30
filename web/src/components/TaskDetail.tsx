@@ -315,7 +315,7 @@ function Relations({ task, onOpen, save }: { task: Task; onOpen: (id: number) =>
   const ui = useUi();
   const flows = useTaskFlows();
   const isParent = task.subtasks.total > 0;
-  const { data: subtasks = [] } = useTasks(isParent ? `parent:${id} sort:created` : undefined);
+  const { data: subtasks = [] } = useTasks(isParent ? `parent:${id}` : undefined);
   const linked = [id, ...task.blocks.map((b) => b.id), ...task.blocked_by.map((b) => b.id)];
   const ref = (r: TaskRef, onDelete: () => void, label: string) => (
     <Chip

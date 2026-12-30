@@ -61,7 +61,7 @@ type Query struct {
 }
 
 // DefaultSort is used when the filter has no sort term.
-const DefaultSort = "priority,due,-created"
+const DefaultSort = "-created"
 
 // Compile parses q.
 func Compile(q string, env Env) (*Query, error) {
