@@ -37,6 +37,7 @@ Filter language (search_tasks, time_report): space-separated terms, all must mat
   parent:12|none      subtasks of 12, or top-level   blocked:yes  has a blocker that hasn't ended
   blocks:12           tasks blocking 12              blockedby:12  tasks that 12 blocks
   subtasks:open|any   has open (or any) subtasks
+  Tasks default to newest first (sort:-created).
   sort:priority,due,-created   (also ended, tracked, activity, or a namespace name)
   Prefix a term with - to negate it. There is no is: term. For open tasks pass
   open_only: true to search_tasks; it follows the user's terminal values even when they

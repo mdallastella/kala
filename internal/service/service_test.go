@@ -794,6 +794,44 @@ func TestDigests(t *testing.T) {
 	}
 }
 
+func TestTaskAndDigestOrdering(t *testing.T) {
+	s, c := newService(t)
+	ctx := context.Background()
+	uid := register(t, s, "a@example.com")
+	for _, day := range []string{"today", "tomorrow"} {
+		mustCreate(t, s, uid, service.TaskInput{Quick: "older !high due:" + day})
+		c.advance(time.Minute)
+		mustCreate(t, s, uid, service.TaskInput{Quick: "newer !low due:" + day})
+	}
+
+	tasks, err := s.Tasks(ctx, uid, service.ListOptions{Query: "due:today"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.Briefing(ctx, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := s.Wrapup(ctx, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		tasks []service.Task
+		first string
+	}{
+		{"default list", tasks, "newer"},
+		{"briefing today", b.DueToday, "older"},
+		{"wrap-up open", w.Open, "older"},
+		{"wrap-up next", w.Next, "older"},
+	} {
+		if len(tc.tasks) != 2 || tc.tasks[0].Title != tc.first {
+			t.Errorf("%s: expected two tasks with %q first, got %+v", tc.name, tc.first, tc.tasks)
+		}
+	}
+}
+
 func TestActivitySort(t *testing.T) {
 	s, c := newService(t)
 	ctx := context.Background()
